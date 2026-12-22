@@ -13,7 +13,7 @@ export const Platform = { isMobile: navigator.maxTouchPoints > 1 };
 export class Notice { constructor(t: string, ms = 5000) { const n = make("div", { cls: "note", text: t, attr: { role: "status" } }); document.body.appendChild(n); n.onclick = () => n.remove(); if (ms) setTimeout(() => n.remove(), ms); } }
 const KEY = "base-pen-test";
 export class TextFileView {
-  contentEl = document.getElementById("pen")!; file = {}; app = { plugins: { manifests: { "base-pen-test": { version: "0.1.1, web page" } } } }; scope = null; private wait = 0;
+  contentEl = document.getElementById("pen")!; file = {}; app = { plugins: { manifests: { "base-pen-test": { version: "0.2.0, web page" } } } }; scope = null; private wait = 0;
   constructor(..._a: any[]) {}
   registerDomEvent(e: EventTarget, t: string, f: any, o?: any) { e.addEventListener(t, f, o); } register() {}
   requestSave() { clearTimeout(this.wait); this.wait = window.setTimeout(() => void this.save(), 2000); }

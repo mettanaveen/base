@@ -9,3 +9,9 @@
 .bp .bp-panel { position: absolute; right: 12px; top: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.6; background: var(--background-primary); border: 1px solid var(--text-normal); font-variant-numeric: tabular-nums; }
 .bp .bp-foot { display: flex; gap: 8px; margin-top: 8px; }
 .bp .bp-bar button.is-strong { box-shadow: inset -5px 0 0 #888; }
+.bp .bp-paper canvas.is-marker { mix-blend-mode: multiply; }
+.bp .bp-paper .bp-sel { position: absolute; left: 0; top: 0; border: 1.5px dashed #111; touch-action: none; cursor: move; z-index: 1; transform-origin: 0 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.bp .bp-paper .bp-sel canvas { mix-blend-mode: multiply; pointer-events: none; }
+.bp .bp-sel-bar { position: absolute; bottom: calc(100% + 8px); display: flex; background: #111; } .bp .bp-sel-bar.is-under { bottom: auto; top: calc(100% + 20px); }
+.bp .bp-sel-bar button { width: 44px; height: 44px; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: none; color: #fff; display: flex; align-items: center; justify-content: center; }
+.bp .bp-sel-size { position: absolute; right: -14px; bottom: -14px; width: 28px; height: 28px; cursor: nwse-resize; } .bp .bp-sel-size::after { content: ""; position: absolute; inset: 8px; background: #111; }

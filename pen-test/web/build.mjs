@@ -2,7 +2,7 @@ import esbuild from "esbuild"; import { readFileSync as read, writeFileSync as w
 const js = (await esbuild.build({ entryPoints: ["web/page.ts"], bundle: true, format: "iife", target: "es2020", write: false, alias: { obsidian: resolve("web/obsidian.ts") } })).outputFiles[0].text;
 write("web/index.html", `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Pen test</title>
-<meta name="claude:search" content="A full-screen handwriting page for trying a stylus: pen with pressure, eraser, undo, palm rejection, pinch zoom. A button fills the page with 3000 strokes, and a panel shows how fast the pen reaches the screen. White paper with a narrow black and white tool bar, like a small notebook app.">
+<meta name="claude:search" content="A full-screen handwriting page for trying a stylus: pen with pressure, highlighter, two erasers, lasso, undo, palm rejection, pinch zoom. A button fills the page with 3000 strokes, and a panel shows how fast the pen reaches the screen. White paper with a narrow black and white tool bar, like a small notebook app.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
 :root{color-scheme:light dark;--background-primary:light-dark(#fff,#1b1b1b);--text-normal:light-dark(#111,#eee);--background-modifier-border:light-dark(#d5d5d5,#3a3a3a);--on:light-dark(#fff,#111)}
@@ -17,7 +17,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
 ${read("styles.css", "utf8").replace(/\.workspace-leaf-content\.bp-leaf \.view-content\.bp \{[^}]*\}\n/, "").replace(/\.theme-dark [^}]*\}/, "")}
 .bp .bp-bar button.is-on{background:var(--text-normal);color:var(--on)}
 </style></head><body>
-<header><h1>Pen test</h1>Write with your hand on the screen. Then tap the waves for a full page and write again. Try the lightning: off, normal, strong. The last icon shows the numbers.</header>
+<header><h1>Pen test</h1>New: highlighter, eraser for only a part, lasso. Draw a loop with the lasso, then drag, resize, copy or delete.</header>
 <main id="pen"></main>
 <script>${js.replace(/<\/script/g, "<\\/script")}</script>
 </body></html>

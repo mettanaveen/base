@@ -49,7 +49,7 @@ function put(s, x, y, force, least) {
   if (y + r > b[3]) b[3] = y + r;
   return true;
 }
-var fresh = (w) => ({ w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
+var fresh = (w, k) => ({ ...k ? { k } : {}, w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
 function pieces(c, s, from, to) {
   const p = s.p;
   let was = 0;
@@ -84,9 +84,28 @@ function tail(c, s, ahead = []) {
   for (let i = 0; i < ahead.length; i += 2) c.lineTo(ahead[i], ahead[i + 1]);
   c.stroke();
 }
+var YELLOW = "#ffe45c";
+function band(c, s) {
+  const p = s.p, n = p.length;
+  c.lineWidth = s.w;
+  c.strokeStyle = YELLOW;
+  c.lineCap = "round";
+  c.beginPath();
+  c.moveTo(p[0], p[1]);
+  for (let i = 3; i < n; i += 3) c.quadraticCurveTo(p[i - 3], p[i - 2], (p[i - 3] + p[i]) / 2, (p[i - 2] + p[i + 1]) / 2);
+  c.lineTo(p[n - 3] + (n === 3 ? 0.01 : 0), p[n - 2]);
+  c.stroke();
+}
 function whole(c, s) {
-  pieces(c, s, 1, count(s));
-  tail(c, s);
+  if (!s.k) {
+    pieces(c, s, 1, count(s));
+    tail(c, s);
+    return;
+  }
+  c.save();
+  c.globalCompositeOperation = "multiply";
+  band(c, s);
+  c.restore();
 }
 function pen(c) {
   c.lineCap = "round";
@@ -113,7 +132,7 @@ function cross(a, b, c, d, e, f, g, h) {
   return side(a, b, c, d, e, f) * side(a, b, c, d, g, h) < 0 && side(e, f, g, h, a, b) * side(e, f, g, h, c, d) < 0;
 }
 var write = (pages) => `{"base-pen":1,"pages":[${pages.map((g) => `
-[${g.strokes.map((s) => s.text ?? (s.text = `{"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}
+[${g.strokes.map((s) => s.text ?? (s.text = `{${s.k ? '"k":1,' : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}
 ]}
 `;
 function read(text) {
@@ -122,7 +141,7 @@ function read(text) {
   if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
   const pages = d.pages.map((g) => ({ strokes: g.map((x) => {
     if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n) => typeof n !== "number")) throw new Error("a stroke is damaged");
-    const s = fresh(x.w);
+    const s = fresh(x.w, x.k === 1 ? 1 : void 0);
     s.p = x.p;
     const b = s.box;
     for (let i = 0; i < s.p.length; i += 3) {
@@ -152,6 +171,68 @@ function expect(l, ms) {
   const at = (q) => [z[0] + vx * q + ax * q * (q + d1) / 2, z[1] + vy * q + ay * q * (q + d1) / 2];
   return t < 1 ? [] : [...at(t / 2), ...at(t)];
 }
+function cut(s, ax, ay, bx, by, r) {
+  if (!touches(s, ax, ay, bx, by, r)) return null;
+  r += s.w / 2;
+  const p = s.p, out = [];
+  let now = fresh(s.w, s.k), gone = false;
+  const add = (x, y, f) => {
+    if (far(x, y, ax, ay, bx, by) <= r) {
+      gone = true;
+      if (now.p.length > 3) out.push(now);
+      if (now.p.length) now = fresh(s.w, s.k);
+    } else keep(now, x, y, f);
+  };
+  add(p[0], p[1], p[2]);
+  for (let i = 3; i < p.length; i += 3) {
+    const x = p[i - 3], y = p[i - 2], l = Math.hypot(p[i] - x, p[i + 1] - y), near = Math.min(far(x, y, ax, ay, bx, by), far(p[i], p[i + 1], ax, ay, bx, by), far(ax, ay, x, y, p[i], p[i + 1]), far(bx, by, x, y, p[i], p[i + 1])) <= r + 1 || cross(x, y, p[i], p[i + 1], ax, ay, bx, by);
+    const n = near ? Math.ceil(l / 1.5) : 1;
+    for (let k = 1; k <= n; k++) {
+      const t = k / n;
+      add(x + (p[i] - x) * t, y + (p[i + 1] - y) * t, p[i - 1] + (p[i + 2] - p[i - 1]) * t);
+    }
+  }
+  if (now.p.length > 3) out.push(now);
+  return gone ? out : null;
+}
+function keep(s, x, y, f) {
+  s.p.push(Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(f * 1e3) / 1e3);
+  const r = s.w, b = s.box;
+  b[0] = Math.min(b[0], x - r);
+  b[1] = Math.min(b[1], y - r);
+  b[2] = Math.max(b[2], x + r);
+  b[3] = Math.max(b[3], y + r);
+}
+function shift(s, f, size) {
+  const n = fresh(Math.round(s.w * size * 100) / 100, s.k);
+  for (let i = 0; i < s.p.length; i += 3) {
+    const [x, y] = f(s.p[i], s.p[i + 1]);
+    keep(n, x, y, s.p[i + 2]);
+  }
+  return n;
+}
+function inside(s, loop) {
+  const step = Math.max(1, Math.floor(count(s) / 24)) * 3;
+  let hit = 0, all = 0;
+  for (let i = 0; i < s.p.length; i += step) {
+    all++;
+    const x = s.p[i], y = s.p[i + 1];
+    let odd = false;
+    for (let a = 0, b = loop.length - 2; a < loop.length; b = a, a += 2) if (loop[a + 1] > y !== loop[b + 1] > y && x < (loop[b] - loop[a]) * (y - loop[a + 1]) / (loop[b + 1] - loop[a + 1]) + loop[a]) odd = !odd;
+    if (odd) hit++;
+  }
+  return hit / all > 0.6;
+}
+var around = (l) => {
+  const b = [1e9, 1e9, -1e9, -1e9];
+  for (const s of l) {
+    b[0] = Math.min(b[0], s.box[0]);
+    b[1] = Math.min(b[1], s.box[1]);
+    b[2] = Math.max(b[2], s.box[2]);
+    b[3] = Math.max(b[3], s.box[3]);
+  }
+  return b;
+};
 
 // src/view.ts
 var VIEW = "base-pen-test";
@@ -185,6 +266,11 @@ var PenView = class extends import_obsidian.TextFileView {
     this.now = null;
     this.drawn = 0;
     this.rubbing = null;
+    this.loop = null;
+    this.sel = null;
+    this.lifted = null;
+    this.saveLater = 0;
+    this.since = 0;
     this.last = [0, 0];
     this.dirty = null;
     // fingers
@@ -211,6 +297,11 @@ var PenView = class extends import_obsidian.TextFileView {
     this.buttons = {};
     this.start = 0;
     this.beat = 0;
+    // ---- lasso ----
+    this.quiet = (e) => {
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+    };
   }
   getViewType() {
     return VIEW;
@@ -224,6 +315,9 @@ var PenView = class extends import_obsidian.TextFileView {
   }
   setViewData(data, clear) {
     this.end(false);
+    this.unselect();
+    window.clearTimeout(this.saveLater);
+    this.since = 0;
     try {
       this.pages = read(data);
       this.broken = null;
@@ -247,8 +341,25 @@ var PenView = class extends import_obsidian.TextFileView {
     this.cache.clear();
   }
   changed() {
-    if (this.broken === null) this.requestSave();
     this.state();
+    if (this.broken !== null) return;
+    if (!this.since) this.since = performance.now();
+    this.plan();
+  }
+  /** Saves in a pause of the hand: writing the file in the middle of a word costs a picture. After 10 seconds it does not wait any more. */
+  plan() {
+    window.clearTimeout(this.saveLater);
+    this.saveLater = window.setTimeout(() => {
+      const t = performance.now();
+      if (this.id !== null || t - this.lastPen < 900 && t - this.since < 1e4) this.plan();
+      else this.keepNow();
+    }, 1e3);
+  }
+  keepNow() {
+    if (!this.since) return;
+    window.clearTimeout(this.saveLater);
+    this.since = 0;
+    if (this.broken === null && this.file) void this.save();
   }
   // ---- looks ----
   async onOpen() {
@@ -263,23 +374,24 @@ var PenView = class extends import_obsidian.TextFileView {
       b.onclick = go;
       return this.buttons[key] = b;
     };
-    add("pen", "pen-line", "Pen", () => {
-      this.tool = "pen";
+    const use = (t) => () => {
+      this.tool = t;
+      this.unselect();
       this.state();
-    });
+    };
+    add("pen", "pen-line", "Pen", use("pen"));
     for (const w of [2, 3, 5]) {
       const b = add("w" + w, "circle", ["Thin", "Medium", "Thick"][[2, 3, 5].indexOf(w)], () => {
         this.width = w;
-        this.tool = "pen";
-        this.state();
+        use("pen")();
       });
       b.empty();
       b.createSpan({ cls: "bp-dot" }).setCssStyles({ width: w * 2 + "px", height: w * 2 + "px" });
     }
-    add("eraser", "eraser", "Eraser", () => {
-      this.tool = "eraser";
-      this.state();
-    });
+    add("marker", "highlighter", "Highlighter", use("marker"));
+    add("eraser", "eraser", "Eraser: whole line", use("eraser"));
+    add("part", "circle-dashed", "Eraser: only a part", use("part"));
+    add("lasso", "lasso", "Lasso", use("lasso"));
     add("undo", "undo-2", "Undo", () => this.back());
     add("redo", "redo-2", "Redo", () => this.again());
     add("finger", "pointer", "Finger draws", () => {
@@ -318,10 +430,7 @@ var PenView = class extends import_obsidian.TextFileView {
     on("pointerleave", (e) => {
       if (this.id === null && e.pointerType !== "touch") this.wipe();
     });
-    for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"]) on(t, (e) => {
-      if (e.cancelable) e.preventDefault();
-      e.stopPropagation();
-    });
+    for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"]) on(t, this.quiet);
     for (const t of ["contextmenu", "selectstart", "dragstart"]) on(t, (e) => e.preventDefault());
     on("wheel", (e) => {
       e.preventDefault();
@@ -335,7 +444,7 @@ var PenView = class extends import_obsidian.TextFileView {
     this.registerDomEvent(document, "visibilitychange", () => {
       if (document.hidden) {
         this.end(false);
-        if (this.broken === null && this.file) void this.save();
+        this.keepNow();
       }
     });
     this.scope?.register(["Mod"], "z", () => {
@@ -354,6 +463,8 @@ var PenView = class extends import_obsidian.TextFileView {
   }
   async onClose() {
     this.end(false);
+    this.unselect();
+    window.clearTimeout(this.saveLater);
     window.cancelAnimationFrame(this.frame);
     window.cancelAnimationFrame(this.glide);
     window.clearTimeout(this.settle);
@@ -369,8 +480,7 @@ var PenView = class extends import_obsidian.TextFileView {
       b[k].toggleClass("is-on", on);
       b[k].setAttribute("aria-pressed", String(on));
     };
-    mark("pen", this.tool === "pen");
-    mark("eraser", this.tool === "eraser");
+    for (const t of ["pen", "marker", "eraser", "part", "lasso"]) mark(t, this.tool === t);
     for (const w of [2, 3, 5]) mark("w" + w, this.tool === "pen" && this.width === w);
     mark("finger", this.finger);
     mark("lead", this.lead > 0);
@@ -464,7 +574,7 @@ var PenView = class extends import_obsidian.TextFileView {
     g.fillRect(x, y, w, h);
     g.setTransform(k, 0, 0, k, 0, 0);
     pen(g);
-    for (const s of this.pages[n].strokes) if (s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(g, s);
+    for (const s of this.pages[n].strokes) if (!this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(g, s);
     g.restore();
   }
   paint(sharp) {
@@ -491,14 +601,15 @@ var PenView = class extends import_obsidian.TextFileView {
         c.fillRect(0, 0, W, H);
         pen(c);
         const l = -this.x / z, t = -this.y / z - this.topOf(n), r = l + this.vw / z, b = t + this.vh / z;
-        for (const s of this.pages[n].strokes) if (s.box[0] <= r && s.box[2] >= l && s.box[1] <= b && s.box[3] >= t) whole(c, s);
+        for (const s of this.pages[n].strokes) if (!this.lifted?.has(s) && s.box[0] <= r && s.box[2] >= l && s.box[1] <= b && s.box[3] >= t) whole(c, s);
         c.restore();
       } else {
         const p = this.picture(n, sharp);
         c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(H * z * d));
       }
     }
-    if (this.now) {
+    this.placeSel();
+    if (this.now && !this.now.k) {
       c.save();
       this.aim(c, this.on);
       c.beginPath();
@@ -548,6 +659,18 @@ var PenView = class extends import_obsidian.TextFileView {
     const s = this.now, k = this.z * this.dpr, n = s.p.length;
     this.wipe();
     if (!n) return;
+    if (s.k) {
+      const g = this.l, oy2 = (this.y + this.topOf(this.on) * this.z) * this.dpr, ox = this.x * this.dpr;
+      g.save();
+      this.aim(g, this.on);
+      g.beginPath();
+      g.rect(0, 0, W, H);
+      g.clip();
+      band(g, s);
+      g.restore();
+      this.spot([s.box[0] * k + ox, s.box[2] * k + ox], [s.box[1] * k + oy2, s.box[3] * k + oy2], 4);
+      return;
+    }
     const c = this.l;
     c.save();
     this.aim(c, this.on);
@@ -628,13 +751,20 @@ var PenView = class extends import_obsidian.TextFileView {
     this.hold(e);
     const [x, y] = this.at(e);
     this.last = [x, y];
-    if (this.tool === "eraser" || e.button === 5 || (e.buttons & 32) !== 0) {
-      this.rubbing = { page: this.on, del: [], add: [] };
-      this.rub(x, y);
-      this.ring(e.clientX - this.left, e.clientY - this.top, ERASER * this.z, false);
+    this.unselect();
+    const back = e.button === 5 || (e.buttons & 32) !== 0;
+    if (back || this.tool === "eraser" || this.tool === "part") {
+      this.rubbing = this.pages[this.on].strokes;
+      this.rub([[x, y]]);
+      this.ring(e.clientX - this.left, e.clientY - this.top, this.rubber, false);
       return;
     }
-    this.now = fresh(this.width);
+    if (this.tool === "lasso") {
+      this.loop = [x, y];
+      return;
+    }
+    this.live.toggleClass("is-marker", this.tool === "marker");
+    this.now = this.tool === "marker" ? fresh(26, 1) : fresh(this.width);
     this.drawn = 1;
     this.way = [[x, y, e.timeStamp]];
     put(this.now, x, y, this.press(e), 0);
@@ -673,7 +803,7 @@ var PenView = class extends import_obsidian.TextFileView {
         this.drag(e);
       } else if (this.id === null && e.pointerType !== "touch") {
         if (e.pointerType === "pen") this.lastPen = performance.now();
-        if (!this.hands.size) this.ring(e.clientX - this.left, e.clientY - this.top, this.tool === "eraser" ? ERASER * this.z : 2.5, this.tool === "pen");
+        if (!this.hands.size) this.ring(e.clientX - this.left, e.clientY - this.top, this.tool === "eraser" || this.tool === "part" ? this.rubber : 2.5, this.tool === "pen");
       }
       return;
     }
@@ -683,11 +813,13 @@ var PenView = class extends import_obsidian.TextFileView {
     const all = e.getCoalescedEvents?.() ?? [], list = all.length ? all : [e];
     this.seen += list.length;
     if (this.rubbing) {
-      for (const q of list) {
-        const [x, y] = this.at(q);
-        this.rub(x, y);
-      }
-      this.ring(e.clientX - this.left, e.clientY - this.top, ERASER * this.z, false);
+      this.rub(list.map((q) => this.at(q)));
+      this.ring(e.clientX - this.left, e.clientY - this.top, this.rubber, false);
+      return;
+    }
+    if (this.loop) {
+      for (const q of list) this.loop.push(...this.at(q));
+      this.rope();
       return;
     }
     const s = this.now;
@@ -697,7 +829,7 @@ var PenView = class extends import_obsidian.TextFileView {
       const [x, y] = this.at(q);
       more = put(s, x, y, this.press(q), 0.35 / this.z) || more;
     }
-    if (more) {
+    if (more && !s.k) {
       const c = this.b;
       c.save();
       this.aim(c, this.on);
@@ -739,17 +871,23 @@ var PenView = class extends import_obsidian.TextFileView {
   }
   /** The stroke counts from here on. A stroke that iPadOS breaks off is kept too: what you wrote is never thrown away. */
   end(user) {
-    const s = this.now, r = this.rubbing, n = this.on;
+    const s = this.now, r = this.rubbing, n = this.on, o = this.loop;
     this.id = null;
     this.now = null;
     this.rubbing = null;
+    this.loop = null;
     if (this.l) this.wipe();
-    if (r?.del.length) {
-      this.did(r);
+    if (r) {
+      if (r !== this.pages[n].strokes) this.did([{ page: n, a: r, b: this.pages[n].strokes }]);
+      return;
+    }
+    if (o) {
+      if (user) this.select(n, o);
       return;
     }
     if (!s?.p.length) return;
-    this.pages[n].strokes.push(s);
+    const was = this.pages[n].strokes;
+    this.pages[n].strokes = [...was, s];
     const c = this.b;
     c.save();
     this.aim(c, n);
@@ -757,7 +895,8 @@ var PenView = class extends import_obsidian.TextFileView {
     c.rect(0, 0, W, H);
     c.clip();
     pen(c);
-    tail(c, s);
+    if (s.k) whole(c, s);
+    else tail(c, s);
     c.restore();
     const p = this.cache.get(n);
     if (p) {
@@ -772,7 +911,7 @@ var PenView = class extends import_obsidian.TextFileView {
       this.pages.push({ strokes: [] });
       this.look();
     }
-    this.did({ page: n, del: [], add: [s] });
+    this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
   }
   did(s) {
     this.done.push(s);
@@ -824,30 +963,44 @@ var PenView = class extends import_obsidian.TextFileView {
     this.glide = window.requestAnimationFrame(go);
   }
   // ---- eraser, undo ----
-  rub(x, y) {
-    const r = this.rubbing, list = this.pages[r.page].strokes, [a, b] = this.last;
-    this.last = [x, y];
-    let box = null;
-    for (let i = list.length - 1; i >= 0; i--) if (touches(list[i], a, b, x, y, ERASER)) {
-      const s = list[i];
-      r.del.push([i, s]);
-      list.splice(i, 1);
-      box = box ? [Math.min(box[0], s.box[0]), Math.min(box[1], s.box[1]), Math.max(box[2], s.box[2]), Math.max(box[3], s.box[3])] : [...s.box];
+  get rubber() {
+    return (this.tool === "part" ? 7 : ERASER) * this.z;
+  }
+  rub(way) {
+    const part = this.tool === "part", n = this.on, was = this.pages[n].strokes, hit = [];
+    let list = was;
+    for (const [x, y] of way) {
+      const [a, b] = this.last;
+      this.last = [x, y];
+      let next = null;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i], left = part ? cut(s, a, b, x, y, 7) : touches(s, a, b, x, y, ERASER) ? [] : null;
+        if (left) {
+          next ?? (next = list.slice(0, i));
+          next.push(...left);
+          hit.push(s);
+        } else next?.push(s);
+      }
+      if (next) list = next;
     }
-    if (box) this.fresh(r.page, box);
+    if (hit.length) {
+      this.pages[n].strokes = list;
+      this.fresh(n, around(hit));
+    }
   }
   fresh(n, box) {
     this.redo(n, box);
     this.paint(true);
   }
   turn(s, back) {
-    const list = this.pages[s.page].strokes, all = [...s.add, ...s.del.map((d) => d[1])], out = new Set(back ? s.add : s.del.map((d) => d[1]));
-    if (out.size) this.pages[s.page].strokes = list.filter((x) => !out.has(x));
-    if (back) for (let i = s.del.length - 1; i >= 0; i--) this.pages[s.page].strokes.splice(s.del[i][0], 0, s.del[i][1]);
-    else this.pages[s.page].strokes.push(...s.add);
-    let b = [1e9, 1e9, -1e9, -1e9];
-    for (const x of all) b = [Math.min(b[0], x.box[0]), Math.min(b[1], x.box[1]), Math.max(b[2], x.box[2]), Math.max(b[3], x.box[3])];
-    this.fresh(s.page, b);
+    this.unselect();
+    for (const c of s) {
+      const from = back ? c.b : c.a, to = back ? c.a : c.b, x = new Set(from), y = new Set(to);
+      this.pages[c.page].strokes = to;
+      const d = [...from.filter((q) => !y.has(q)), ...to.filter((q) => !x.has(q))];
+      if (d.length) this.redo(c.page, around(d));
+    }
+    this.paint(true);
     this.changed();
   }
   back() {
@@ -864,20 +1017,171 @@ var PenView = class extends import_obsidian.TextFileView {
     this.done.push(s);
     this.turn(s, false);
   }
+  rope() {
+    const l = this.loop, k = this.z * this.dpr, c = this.l, oy = (this.y + this.topOf(this.on) * this.z) * this.dpr, xs = [], ys = [];
+    this.wipe();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.save();
+    c.setLineDash([6 * this.dpr, 5 * this.dpr]);
+    c.lineWidth = 1.5 * this.dpr;
+    c.strokeStyle = "#111";
+    c.beginPath();
+    for (let i = 0; i < l.length; i += 2) {
+      const x = l[i] * k + this.x * this.dpr, y = l[i + 1] * k + oy;
+      xs.push(x);
+      ys.push(y);
+      c.lineTo(x, y);
+    }
+    c.stroke();
+    c.restore();
+    this.dirty = [0, 0, 0, 0];
+    this.dirty = [Math.max(0, xs.reduce((a, b) => Math.min(a, b)) - 6), Math.max(0, ys.reduce((a, b) => Math.min(a, b)) - 6), xs.reduce((a, b) => Math.max(a, b)) + 6, ys.reduce((a, b) => Math.max(a, b)) + 6];
+  }
+  select(n, loop) {
+    const list = loop.length < 8 ? [] : this.pages[n].strokes.filter((s) => inside(s, loop));
+    if (list.length) this.hold2(n, list);
+  }
+  hold2(n, list) {
+    this.unselect();
+    const el = this.box.createDiv({ cls: "bp-sel" }), bar = el.createDiv({ cls: "bp-sel-bar" }), size = el.createDiv({ cls: "bp-sel-size", attr: { "aria-label": "Size" } });
+    const s = this.sel = { page: n, list, box: around(list), el, dx: 0, dy: 0, size: 1 };
+    const b = (icon, name, go) => {
+      const x = bar.createEl("button", { attr: { "aria-label": name } });
+      (0, import_obsidian.setIcon)(x, icon);
+      x.onclick = go;
+      x.onpointerdown = (e) => e.stopPropagation();
+    };
+    b("copy", "Copy", () => {
+      const w = s.box[3] - s.box[1] > 60 ? 24 : 40, made = s.list.map((q) => shift(q, (x, y) => [x + 24, y + w], 1)), was = this.pages[n].strokes;
+      this.pages[n].strokes = [...was, ...made];
+      this.redo(n, around(made));
+      this.paint(true);
+      this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
+      this.hold2(n, made);
+    });
+    b("trash-2", "Delete", () => {
+      const out = new Set(s.list), was = this.pages[n].strokes;
+      this.pages[n].strokes = was.filter((q) => !out.has(q));
+      this.unselect();
+      this.fresh(n, s.box);
+      this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
+    });
+    b("x", "Done", () => this.unselect());
+    let on = null;
+    el.addEventListener("pointerdown", (e) => {
+      this.quiet(e);
+      if (on || e.pointerType === "touch" && (e.width > 70 || performance.now() - this.lastPen < 300)) return;
+      on = { id: e.pointerId, x: e.clientX, y: e.clientY, grow: e.target === size };
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+      }
+      this.lift();
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (on?.id !== e.pointerId) return;
+      if (e.pointerType === "pen") this.lastPen = performance.now();
+      if (on.grow) {
+        const w = (s.box[2] - s.box[0]) * this.z, h = (s.box[3] - s.box[1]) * this.z;
+        s.size = Math.min(6, Math.max(0.2, 1 + ((e.clientX - on.x) * w + (e.clientY - on.y) * h) / (w * w + h * h)));
+      } else {
+        s.dx = (e.clientX - on.x) / this.z;
+        s.dy = (e.clientY - on.y) / this.z;
+      }
+      this.placeSel();
+    });
+    const drop = (e) => {
+      if (on?.id !== e.pointerId) return;
+      on = null;
+      this.drop();
+    };
+    el.addEventListener("pointerup", drop);
+    el.addEventListener("pointercancel", drop);
+    for (const t of ["touchstart", "touchmove"]) el.addEventListener(t, (e) => {
+      if (!e.target.closest("button")) this.quiet(e);
+    }, { passive: false });
+    this.placeSel();
+  }
+  /** The strokes held go into a small picture of their own, which moves without drawing the page again. */
+  lift() {
+    const s = this.sel;
+    if (this.lifted) return;
+    const k = Math.min(this.z * this.dpr, Math.sqrt(MOST / Math.max(1, (s.box[2] - s.box[0]) * (s.box[3] - s.box[1])))), c = s.el.createEl("canvas");
+    s.el.prepend(c);
+    c.width = Math.max(1, Math.ceil((s.box[2] - s.box[0]) * k));
+    c.height = Math.max(1, Math.ceil((s.box[3] - s.box[1]) * k));
+    const g = c.getContext("2d");
+    g.setTransform(k, 0, 0, k, -s.box[0] * k, -s.box[1] * k);
+    pen(g);
+    for (const q of s.list) whole(g, q);
+    this.lifted = new Set(s.list);
+    this.fresh(s.page, s.box);
+  }
+  drop() {
+    const s = this.sel;
+    if (!s || !this.lifted) return;
+    const { dx, dy, size, box, page } = s;
+    this.lifted = null;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(size - 1) < 0.01) {
+      s.dx = s.dy = 0;
+      s.size = 1;
+      s.el.querySelector("canvas")?.remove();
+      this.fresh(page, box);
+      return;
+    }
+    const w = (box[2] - box[0]) * size, h = (box[3] - box[1]) * size, top = this.topOf(page) + box[1] + dy, to = this.pageAt(top + h / 2), x0 = Math.max(Math.min(0, W - w), Math.min(Math.max(0, W - w), box[0] + dx)), y0 = Math.max(Math.min(0, H - h), Math.min(Math.max(0, H - h), top - this.topOf(to)));
+    const made = s.list.map((q) => shift(q, (x, y) => [x0 + (x - box[0]) * size, y0 + (y - box[1]) * size], size)), out = new Set(s.list), a = this.pages[page].strokes, step = [];
+    if (to === page) {
+      const at = new Map(s.list.map((q, i) => [q, made[i]]));
+      this.pages[page].strokes = a.map((q) => at.get(q) ?? q);
+      step.push({ page, a, b: this.pages[page].strokes });
+    } else {
+      const c = this.pages[to].strokes;
+      this.pages[page].strokes = a.filter((q) => !out.has(q));
+      this.pages[to].strokes = [...c, ...made];
+      step.push({ page, a, b: this.pages[page].strokes }, { page: to, a: c, b: this.pages[to].strokes });
+      if (to === this.pages.length - 1) this.pages.push({ strokes: [] });
+    }
+    this.redo(page, box);
+    this.redo(to, around(made));
+    this.paint(true);
+    this.did(step);
+    this.hold2(to, made);
+  }
+  placeSel() {
+    const s = this.sel;
+    if (!s) return;
+    const z = this.z, y = this.y + (this.topOf(s.page) + s.box[1] + s.dy) * z, w = (s.box[2] - s.box[0]) * z * s.size, h = (s.box[3] - s.box[1]) * z * s.size, x = this.x + (s.box[0] + s.dx) * z;
+    s.el.setCssStyles({ transform: `translate(${x}px,${y}px)`, width: w + "px", height: h + "px" });
+    const bar = s.el.querySelector(".bp-sel-bar");
+    bar.toggleClass("is-under", y < 60);
+    bar.setCssStyles({ left: Math.max(4 - x, Math.min(0, this.vw - x - 140)) + "px" });
+  }
+  unselect() {
+    const s = this.sel;
+    if (!s) return;
+    this.sel = null;
+    s.el.remove();
+    if (this.lifted) {
+      this.lifted = null;
+      this.fresh(s.page, s.box);
+    }
+  }
   // ---- numbers ----
   fill() {
     if (this.broken !== null) return;
-    const n = this.pageAt((this.vh / 2 - this.y) / this.z), add = [];
+    this.unselect();
+    const n = this.pageAt((this.vh / 2 - this.y) / this.z), was = this.pages[n].strokes, add = [];
     for (let i = 0; i < 3e3; i++) {
       const s = fresh(2), x = 50 + i % 60 * 15, y = 60 + Math.floor(i / 60) * 26, q = i * 1.7;
       for (let k = 0; k < 24; k++) put(s, x + k * 0.5 + Math.sin(k * 0.9 + q) * 3, y + Math.cos(k * 0.7 + q) * 7, 0.4 + 0.3 * Math.sin(k / 4), 0);
       add.push(s);
     }
-    this.pages[n].strokes.push(...add);
+    this.pages[n].strokes = [...was, ...add];
     if (n === this.pages.length - 1) this.pages.push({ strokes: [] });
     this.redo(n, [0, 0, W, H]);
     this.paint(true);
-    this.did({ page: n, del: [], add });
+    this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
     new import_obsidian.Notice("3000 strokes added. Now write on this page: does it still feel the same? Undo takes them away.", 8e3);
   }
   report() {
