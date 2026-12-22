@@ -1,0 +1,137 @@
+import { Confirm } from "./modals";
+import type BaseDesk from "./main";
+import { Live } from "./live";
+import { App, Notice, TFile, setIcon, moment } from "obsidian";
+import { Store } from "./data";
+
+/** Long recordings are cut into parts, so a crash loses minutes and not the meeting. */
+const PART_MS = 10 * 60 * 1000;
+
+export class Recorder {
+  private stream: MediaStream | null = null;
+  private rec: MediaRecorder | null = null;
+  private bar: HTMLElement | null = null;
+  private clock = 0;
+  private seconds = 0;
+  private partStarted = 0;
+  private part = 0;
+  private saving: Promise<void> = Promise.resolve();
+  file: TFile | null = null;
+
+  live: Live | null = null; private first = 0;
+  constructor(private plugin: BaseDesk, private app: App, private store: Store, private open: (f: TFile) => void) {}
+
+  get active() { return !!this.stream; }
+
+  async start(file: TFile): Promise<boolean> {
+    if (this.stream) { new Notice("A recording is already running."); return false; }
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      new Notice("Couldn't use the microphone. Allow it for Obsidian in your device's settings. You can still type.", 9000);
+      return false;
+    }
+    this.file = file; this.seconds = 0; this.part = 0; this.made = [];
+    this.stream.getAudioTracks()[0]?.addEventListener("ended", () => void this.stop());
+    this.first = [...(await this.app.vault.read(file)).matchAll(/!\[\[[^\]|]+\.(?:m4a|webm|mp3|wav|ogg|aac)/gi)].length;
+    this.live = new Live(this.plugin); this.live.begin(this.stream);
+    this.next();
+    this.draw(); this.plugin.eachDesk((d) => d.showLive());
+    this.clock = window.setInterval(() => this.tick(), 1000);
+    return true;
+  }
+
+  private next() {
+    const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+    const rec = new MediaRecorder(this.stream!, type ? { mimeType: type } : undefined);
+    const chunks: Blob[] = [];
+    const n = ++this.part;
+    const note = this.file!;
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    rec.onstop = () => { this.saving = this.saving.then(() => this.save(note, chunks, rec.mimeType, n)); };
+    rec.start(1000); this.live?.part(this.first + n);
+    this.rec = rec; this.partStarted = this.seconds;
+  }
+
+  private async save(note: TFile, chunks: Blob[], mime: string, n: number) {
+    if (!chunks.length) return;
+    try {
+      const ext = mime.includes("mp4") ? "m4a" : "webm";
+      const path = await this.store.free(this.store.root() + "/Recordings", `${moment().format("YYYY-MM-DD HHmmss")} part ${n}`, ext);
+      const audio = await this.app.vault.createBinary(path, await new Blob(chunks, { type: mime }).arrayBuffer());
+      await this.store.insertUnder(note, "Recording", `![[${audio.path}]]`); this.made.push(audio);
+    } catch (e) {
+      console.error("Base Desk: recording not saved", e);
+      new Notice("Part of the recording could not be saved: " + (e as Error).message, 0);
+    }
+  }
+
+  private tick() {
+    if (this.rec?.state !== "recording") return;
+    this.seconds++;
+    if ((this.seconds - this.partStarted) * 1000 >= PART_MS) { this.rec.stop(); this.next(); }
+    this.time();
+  }
+
+  private time() {
+    const s = this.seconds;
+    this.bar?.querySelector(".bd-rec-time")?.setText(`${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
+  }
+
+  private draw() {
+    this.bar?.remove();
+    const bar = (this.bar = document.body.createDiv({ cls: "bd-rec" }));
+    bar.createSpan({ cls: "bd-rec-dot" });
+    bar.createSpan({ cls: "bd-rec-time" });
+    const name = bar.createEl("button", { cls: "bd-rec-name", text: this.file!.basename.replace(/^\d{4}-\d\d-\d\d /, "") });
+    name.onclick = () => this.file && this.open(this.file);
+    const pause = bar.createEl("button", { attr: { "aria-label": "Pause recording" } });
+    setIcon(pause, "pause");
+    pause.onclick = () => {
+      if (this.rec?.state === "recording") this.rec.pause(); else if (this.rec?.state === "paused") this.rec.resume();
+      const paused = this.rec?.state === "paused"; this.live?.pause(paused);
+      bar.toggleClass("is-paused", paused);
+      pause.setAttribute("aria-label", paused ? "Resume recording" : "Pause recording");
+      setIcon(pause, paused ? "play" : "pause");
+    };
+    const drop = bar.createEl("button", { attr: { "aria-label": "Discard this recording" } }); setIcon(drop, "trash-2");
+    drop.onclick = () => new Confirm(this.app, "Discard this recording?", "What was recorded since you pressed Record goes to Trash. Your writing stays.", "Discard", () => void this.discard()).open();
+    const stop = bar.createEl("button", { cls: "bd-rec-stop", text: "Stop and save" });
+    stop.onclick = () => void this.stop();
+    this.time();
+  }
+
+  private made: TFile[] = [];
+  private async discard() {
+    const note = this.file, live = this.live; if (live) { live.said.length = 0; live.quietly = true; }
+    await this.stop();
+    for (const f of this.made) { if (note) await this.app.vault.process(note, (t) => t.replace(`![[${f.path}]]\n\n`, "").replace(`![[${f.path}]]\n`, "").replace(`![[${f.path}]]`, "")); await this.store.trash(f); }
+    new Notice("The recording is in Trash."); this.plugin.eachDesk((d) => d.refresh());
+  }
+  async stop() {
+    if (!this.stream) return;
+    window.clearInterval(this.clock);
+    const rec = this.rec, stream = this.stream;
+    this.rec = null; this.stream = null;
+    this.bar?.remove(); this.bar = null;
+    if (rec && rec.state !== "inactive") await new Promise<void>((done) => {
+      const save = rec.onstop!;
+      rec.onstop = (e) => { save.call(rec, e); done(); };
+      rec.stop();
+    });
+    stream.getTracks().forEach((t) => t.stop());
+    await this.saving;
+    if (!this.live?.quietly) new Notice("Recording saved with the note.");
+    const live = this.live, note = this.file; if (!live || !note) return;
+    let kept = 0;
+    // What is ready is kept at once; the last words follow when they are written.
+    const keep = async () => {
+      const said = live.said.slice(kept) as Parameters<typeof Live.lines>[0]; if (!said.length) return; kept += said.length;
+      if (this.store.kind(note) === "thought") await this.app.vault.process(note, (t) => /^Voice note$/m.test(t) ? t.replace(/^Voice note$/m, () => said.map((s) => s.text).join(" ")) : t.replace(/\n+## Recording/, () => " " + said.map((s) => s.text).join(" ") + "\n\n## Recording"));
+      else { const was = this.store.section(await this.app.vault.read(note), "Transcript").replace(/^\[(\d+:\d\d)\]/gm, "[1/$1]"); await this.store.setSection(note, "Transcript", [was, Live.lines(said)].filter(Boolean).join("\n")); }
+    };
+    try { const rest = live.end(); await keep(); await rest; await keep(); } catch (e) { new Notice("The transcript could not be saved: " + (e as Error).message, 0); }
+    if (this.live === live) this.live = null;
+    live.el.remove(); this.plugin.eachDesk((d) => d.refresh());
+  }
+}
