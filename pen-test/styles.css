@@ -8,3 +8,4 @@
 .bp .bp-paper canvas:last-child { cursor: crosshair; }
 .bp .bp-panel { position: absolute; right: 12px; top: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.6; background: var(--background-primary); border: 1px solid var(--text-normal); font-variant-numeric: tabular-nums; }
 .bp .bp-foot { display: flex; gap: 8px; margin-top: 8px; }
+.bp .bp-bar button.is-strong { box-shadow: inset -5px 0 0 #888; }

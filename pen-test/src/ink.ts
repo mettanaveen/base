@@ -81,3 +81,18 @@ export function read(text: string): Page[] {
   }) }));
   return pages.length ? pages : [{ strokes: [] }];
 }
+
+/**
+ * Where the pen will be in ms milliseconds, from its last places [x, y, time]: x, y pairs, near first.
+ * The screen shows a picture some time after the pen moved; this fills that gap. It is drawn only at the tip and
+ * replaced by the true line at the next move. In a sharp turn or when the pen slows down it holds back, so nothing shoots out.
+ */
+export function expect(l: [number, number, number][], ms: number): number[] {
+  const n = l.length; if (ms <= 0 || n < 3) return [];
+  const z = l[n - 1]; let m = n - 2; while (m > 0 && z[2] - l[m][2] < 8) m--; let a = m - 1; while (a > 0 && l[m][2] - l[a][2] < 8) a--; if (a < 0) return [];
+  const d1 = z[2] - l[m][2], d0 = l[m][2] - l[a][2]; if (d1 <= 0 || d0 <= 0 || d1 > 60 || d0 > 60) return [];
+  const vx = (z[0] - l[m][0]) / d1, vy = (z[1] - l[m][1]) / d1, ux = (l[m][0] - l[a][0]) / d0, uy = (l[m][1] - l[a][1]) / d0, v = Math.hypot(vx, vy), u = Math.hypot(ux, uy); if (v < 0.02 || u < 0.001) return [];
+  const turn = Math.max(0, (vx * ux + vy * uy) / (v * u)), t = ms * turn * Math.min(1, v / u), gap = (d0 + d1) / 2, ax = ((vx - ux) / gap) * 0.7, ay = ((vy - uy) / gap) * 0.7;
+  const at = (q: number) => [z[0] + vx * q + (ax * q * (q + d1)) / 2, z[1] + vy * q + (ay * q * (q + d1)) / 2];
+  return t < 1 ? [] : [...at(t / 2), ...at(t)];
+}

@@ -1,5 +1,5 @@
 import { Notice, Platform, TextFileView, setIcon } from "obsidian";
-import { GAP, H, type Page, type Stroke, W, count, fresh, pen, pieces, put, read, tail, touches, whole, write } from "./ink";
+import { GAP, H, type Page, type Stroke, W, count, expect, fresh, pen, pieces, put, read, tail, touches, whole, write } from "./ink";
 
 export const VIEW = "base-pen-test";
 interface Step { page: number; del: [number, Stroke][]; add: Stroke[] }
@@ -13,7 +13,7 @@ export class PenView extends TextFileView {
   private x = 0; private y = 0; private z = 1; private dpr = 1; private vw = 0; private vh = 0; private left = 0; private top = 0; private placed = false;
   private box!: HTMLElement; private base!: HTMLCanvasElement; private live!: HTMLCanvasElement; private b!: CanvasRenderingContext2D; private l!: CanvasRenderingContext2D;
   private cache = new Map<number, Cache>();
-  private tool: "pen" | "eraser" = "pen"; private width = 3; private finger = false;
+  private tool: "pen" | "eraser" = "pen"; private width = 3; private finger = false; private lead = 16; private way: [number, number, number][] = [];
   private done: Step[] = []; private undone: Step[] = [];
   // what the pen does now
   private id: number | null = null; private on = 0; private now: Stroke | null = null; private drawn = 0; private rubbing: Step | null = null; private last: [number, number] = [0, 0];
@@ -22,7 +22,7 @@ export class PenView extends TextFileView {
   private hands = new Map<number, { x: number; y: number }>(); private from: { x: number; y: number; z: number; t: number } | null = null; private moved = 0; private vx = 0; private vy = 0; private vt = 0; private glide = 0; private lastPen = 0;
   private frame = 0; private settle = 0;
   // numbers
-  private panel!: HTMLElement; private lag: number[] = []; private cost: number[] = []; private rate: number[] = []; private slow = 0; private frames = 0; private palms = 0; private cut = 0; private seen = 0; private kind = "";
+  private panel!: HTMLElement; private lag: number[] = []; private cost: number[] = []; private rate: number[] = []; private gaps: number[] = []; private slow = 0; private frames = 0; private palms = 0; private cut = 0; private seen = 0; private kind = "";
   private buttons: Record<string, HTMLElement> = {};
 
   getViewType() { return VIEW; }
@@ -49,6 +49,7 @@ export class PenView extends TextFileView {
     add("eraser", "eraser", "Eraser", () => { this.tool = "eraser"; this.state(); });
     add("undo", "undo-2", "Undo", () => this.back()); add("redo", "redo-2", "Redo", () => this.again());
     add("finger", "pointer", "Finger draws", () => { this.finger = !this.finger; this.state(); });
+    add("lead", "zap", "Line ahead", () => { this.lead = this.lead === 0 ? 16 : this.lead === 16 ? 28 : 0; new Notice(["Line ahead: off", "Line ahead: normal", "Line ahead: strong"][[0, 16, 28].indexOf(this.lead)], 2500); this.state(); this.count(); });
     add("fit", "maximize", "Fit the page", () => { this.placed = false; this.measure(); });
     add("fill", "waves", "Add 3000 strokes, to test a full page", () => this.fill());
     add("numbers", "activity", "Numbers", () => { this.panel.toggle(!this.panel.isShown()); this.count(); this.state(); });
@@ -72,7 +73,7 @@ export class PenView extends TextFileView {
   private state() {
     const b = this.buttons; if (!b.pen) return; const mark = (k: string, on: boolean) => { b[k].toggleClass("is-on", on); b[k].setAttribute("aria-pressed", String(on)); };
     mark("pen", this.tool === "pen"); mark("eraser", this.tool === "eraser"); for (const w of [2, 3, 5]) mark("w" + w, this.tool === "pen" && this.width === w);
-    mark("finger", this.finger); mark("numbers", this.panel.isShown()); (b.undo as HTMLButtonElement).disabled = !this.done.length; (b.redo as HTMLButtonElement).disabled = !this.undone.length;
+    mark("finger", this.finger); mark("lead", this.lead > 0); b.lead.toggleClass("is-strong", this.lead > 16); mark("numbers", this.panel.isShown()); (b.undo as HTMLButtonElement).disabled = !this.done.length; (b.redo as HTMLButtonElement).disabled = !this.undone.length;
   }
 
   // ---- what is where ----
@@ -128,7 +129,7 @@ export class PenView extends TextFileView {
     }
     if (this.now) { c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c); pieces(c, this.now, 1, count(this.now)); c.restore(); }
   }
-  private get around() { return document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9"; }
+  private get around() { return getComputedStyle(document.body).getPropertyValue("color-scheme") === "dark" || document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9"; }
   private aim(c: CanvasRenderingContext2D, n: number) { const k = this.z * this.dpr; c.setTransform(k, 0, 0, k, this.x * this.dpr, (this.y + this.topOf(n) * this.z) * this.dpr); }
 
   // ---- the layer above: only the tip of the line, so it is quick to clear ----
@@ -162,11 +163,11 @@ export class PenView extends TextFileView {
     this.on = this.pageAt((e.clientY - this.top - this.y) / this.z); this.id = e.pointerId; this.kind = e.pointerType; this.seen = 0; this.hold(e);
     const [x, y] = this.at(e); this.last = [x, y];
     if (this.tool === "eraser" || e.button === 5 || (e.buttons & 32) !== 0) { this.rubbing = { page: this.on, del: [], add: [] }; this.rub(x, y); this.ring(e.clientX - this.left, e.clientY - this.top, ERASER * this.z, false); return; }
-    this.now = fresh(this.width); this.drawn = 1; put(this.now, x, y, this.press(e), 0); this.tip([]); this.time(e, t, 1); this.start = t; this.beat = t; this.watch();
+    this.now = fresh(this.width); this.drawn = 1; this.way = [[x, y, e.timeStamp]]; put(this.now, x, y, this.press(e), 0); this.tip([]); this.time(e, t, 1); this.start = t; this.beat = t; this.watch();
   }
   private start = 0; private beat = 0;
   /** Looks for frames that came late while writing. */
-  private watch() { window.requestAnimationFrame((t) => { if (!this.now) return; if (this.frames++ && t - this.beat > 25) this.slow++; this.beat = t; this.watch(); }); }
+  private watch() { window.requestAnimationFrame((t) => { if (!this.now) return; if (this.frames++ && t - this.beat > 25) this.slow++; if (t > this.beat) { this.gaps.push(t - this.beat); if (this.gaps.length > 2000) this.gaps.splice(0, 1000); } this.beat = t; this.watch(); }); }
   private hold(e: PointerEvent) { try { this.live.setPointerCapture(e.pointerId); } catch { /* already gone */ } }
   private press(e: PointerEvent) { return e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5; }
   private move(e: PointerEvent) {
@@ -181,8 +182,8 @@ export class PenView extends TextFileView {
     const s = this.now; if (!s) return; let more = false;
     for (const q of list) { const [x, y] = this.at(q); more = put(s, x, y, this.press(q), 0.35 / this.z) || more; }
     if (more) { const c = this.b; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c); pieces(c, s, this.drawn, count(s)); c.restore(); this.drawn = count(s); }
-    const ahead: number[] = []; if (e.pointerType === "pen") for (const q of (e.getPredictedEvents?.() ?? []).slice(0, 2)) ahead.push(...this.at(q));
-    this.tip(ahead); this.time(e, t, list.length);
+    for (const q of list) { const [x, y] = this.at(q); this.way.push([x, y, q.timeStamp]); } if (this.way.length > 40) this.way.splice(0, 20);
+    this.tip(expect(this.way, this.lead)); this.time(e, t, list.length);
   }
   private time(e: PointerEvent, t: number, _n: number) { const end = performance.now(), l = end - e.timeStamp; this.cost.push(end - t); if (l >= 0 && l < 1000) this.lag.push(l); if (this.cost.length > 4000) { this.cost.splice(0, 2000); this.lag.splice(0, 2000); } }
   private up(e: PointerEvent, cancelled: boolean) {
@@ -240,11 +241,11 @@ export class PenView extends TextFileView {
   private report(): string[] {
     const q = (l: number[], p: number) => (l.length ? [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))].toFixed(1) : "-"), has = (k: string) => (k in PointerEvent.prototype ? "yes" : "no");
     return [`Base Pen test ${this.app && (this.app as any).plugins?.manifests?.[VIEW]?.version}`, `Drawn with: ${this.kind || "-"}`, `Points in a second: ${q(this.rate, 0.5)}`, `Pen to screen, usual: ${q(this.lag, 0.5)} ms`, `Pen to screen, slowest 5%: ${q(this.lag, 0.95)} ms`, `Drawing, slowest 5%: ${q(this.cost, 0.95)} ms`,
-      `Late frames: ${this.slow} of ${this.frames}`, `Hand touches ignored: ${this.palms}`, `Strokes broken off: ${this.cut}`, `Strokes on all pages: ${this.pages.reduce((n, g) => n + g.strokes.length, 0)}`, `In between points: ${has("getCoalescedEvents")}, expected points: ${has("getPredictedEvents")}`, `Screen: ${Math.round(this.vw)} x ${Math.round(this.vh)}, ${this.dpr}x${Platform.isMobile ? ", mobile" : ""}`];
+      `Pictures in a second: ${this.gaps.length ? Math.round(1000 / Number(q(this.gaps, 0.5))) : "-"}`, `Line ahead: ${this.lead} ms`, `Late frames: ${this.slow} of ${this.frames}`, `Hand touches ignored: ${this.palms}`, `Strokes broken off: ${this.cut}`, `Strokes on all pages: ${this.pages.reduce((n, g) => n + g.strokes.length, 0)}`, `In between points: ${has("getCoalescedEvents")}, expected points: ${has("getPredictedEvents")}`, `Screen: ${Math.round(this.vw)} x ${Math.round(this.vh)}, ${this.dpr}x${Platform.isMobile ? ", mobile" : ""}`];
   }
   private count() {
     if (!this.panel?.isShown()) return; const el = this.panel, t = this.report(); el.empty(); for (const x of t) el.createDiv({ text: x });
     const f = el.createDiv({ cls: "bp-foot" }); f.createEl("button", { text: "Copy" }).onclick = () => void navigator.clipboard.writeText(t.join("\n")).then(() => new Notice("Copied."), () => new Notice("Copying is not allowed here."));
-    f.createEl("button", { text: "Start again" }).onclick = () => { this.lag = []; this.cost = []; this.rate = []; this.slow = this.frames = this.palms = this.cut = 0; this.count(); };
+    f.createEl("button", { text: "Start again" }).onclick = () => { this.lag = []; this.cost = []; this.rate = []; this.gaps = []; this.slow = this.frames = this.palms = this.cut = 0; this.count(); };
   }
 }

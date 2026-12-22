@@ -135,6 +135,23 @@ function read(text) {
   }) }));
   return pages.length ? pages : [{ strokes: [] }];
 }
+function expect(l, ms) {
+  const n = l.length;
+  if (ms <= 0 || n < 3) return [];
+  const z = l[n - 1];
+  let m = n - 2;
+  while (m > 0 && z[2] - l[m][2] < 8) m--;
+  let a = m - 1;
+  while (a > 0 && l[m][2] - l[a][2] < 8) a--;
+  if (a < 0) return [];
+  const d1 = z[2] - l[m][2], d0 = l[m][2] - l[a][2];
+  if (d1 <= 0 || d0 <= 0 || d1 > 60 || d0 > 60) return [];
+  const vx = (z[0] - l[m][0]) / d1, vy = (z[1] - l[m][1]) / d1, ux = (l[m][0] - l[a][0]) / d0, uy = (l[m][1] - l[a][1]) / d0, v = Math.hypot(vx, vy), u = Math.hypot(ux, uy);
+  if (v < 0.02 || u < 1e-3) return [];
+  const turn = Math.max(0, (vx * ux + vy * uy) / (v * u)), t = ms * turn * Math.min(1, v / u), gap = (d0 + d1) / 2, ax = (vx - ux) / gap * 0.7, ay = (vy - uy) / gap * 0.7;
+  const at = (q) => [z[0] + vx * q + ax * q * (q + d1) / 2, z[1] + vy * q + ay * q * (q + d1) / 2];
+  return t < 1 ? [] : [...at(t / 2), ...at(t)];
+}
 
 // src/view.ts
 var VIEW = "base-pen-test";
@@ -158,6 +175,8 @@ var PenView = class extends import_obsidian.TextFileView {
     this.tool = "pen";
     this.width = 3;
     this.finger = false;
+    this.lead = 16;
+    this.way = [];
     this.done = [];
     this.undone = [];
     // what the pen does now
@@ -182,6 +201,7 @@ var PenView = class extends import_obsidian.TextFileView {
     this.lag = [];
     this.cost = [];
     this.rate = [];
+    this.gaps = [];
     this.slow = 0;
     this.frames = 0;
     this.palms = 0;
@@ -266,6 +286,12 @@ var PenView = class extends import_obsidian.TextFileView {
       this.finger = !this.finger;
       this.state();
     });
+    add("lead", "zap", "Line ahead", () => {
+      this.lead = this.lead === 0 ? 16 : this.lead === 16 ? 28 : 0;
+      new import_obsidian.Notice(["Line ahead: off", "Line ahead: normal", "Line ahead: strong"][[0, 16, 28].indexOf(this.lead)], 2500);
+      this.state();
+      this.count();
+    });
     add("fit", "maximize", "Fit the page", () => {
       this.placed = false;
       this.measure();
@@ -347,6 +373,8 @@ var PenView = class extends import_obsidian.TextFileView {
     mark("eraser", this.tool === "eraser");
     for (const w of [2, 3, 5]) mark("w" + w, this.tool === "pen" && this.width === w);
     mark("finger", this.finger);
+    mark("lead", this.lead > 0);
+    b.lead.toggleClass("is-strong", this.lead > 16);
     mark("numbers", this.panel.isShown());
     b.undo.disabled = !this.done.length;
     b.redo.disabled = !this.undone.length;
@@ -482,7 +510,7 @@ var PenView = class extends import_obsidian.TextFileView {
     }
   }
   get around() {
-    return document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9";
+    return getComputedStyle(document.body).getPropertyValue("color-scheme") === "dark" || document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9";
   }
   aim(c, n) {
     const k = this.z * this.dpr;
@@ -608,6 +636,7 @@ var PenView = class extends import_obsidian.TextFileView {
     }
     this.now = fresh(this.width);
     this.drawn = 1;
+    this.way = [[x, y, e.timeStamp]];
     put(this.now, x, y, this.press(e), 0);
     this.tip([]);
     this.time(e, t, 1);
@@ -620,6 +649,10 @@ var PenView = class extends import_obsidian.TextFileView {
     window.requestAnimationFrame((t) => {
       if (!this.now) return;
       if (this.frames++ && t - this.beat > 25) this.slow++;
+      if (t > this.beat) {
+        this.gaps.push(t - this.beat);
+        if (this.gaps.length > 2e3) this.gaps.splice(0, 1e3);
+      }
       this.beat = t;
       this.watch();
     });
@@ -676,9 +709,12 @@ var PenView = class extends import_obsidian.TextFileView {
       c.restore();
       this.drawn = count(s);
     }
-    const ahead = [];
-    if (e.pointerType === "pen") for (const q of (e.getPredictedEvents?.() ?? []).slice(0, 2)) ahead.push(...this.at(q));
-    this.tip(ahead);
+    for (const q of list) {
+      const [x, y] = this.at(q);
+      this.way.push([x, y, q.timeStamp]);
+    }
+    if (this.way.length > 40) this.way.splice(0, 20);
+    this.tip(expect(this.way, this.lead));
     this.time(e, t, list.length);
   }
   time(e, t, _n) {
@@ -853,6 +889,8 @@ var PenView = class extends import_obsidian.TextFileView {
       `Pen to screen, usual: ${q(this.lag, 0.5)} ms`,
       `Pen to screen, slowest 5%: ${q(this.lag, 0.95)} ms`,
       `Drawing, slowest 5%: ${q(this.cost, 0.95)} ms`,
+      `Pictures in a second: ${this.gaps.length ? Math.round(1e3 / Number(q(this.gaps, 0.5))) : "-"}`,
+      `Line ahead: ${this.lead} ms`,
       `Late frames: ${this.slow} of ${this.frames}`,
       `Hand touches ignored: ${this.palms}`,
       `Strokes broken off: ${this.cut}`,
@@ -872,6 +910,7 @@ var PenView = class extends import_obsidian.TextFileView {
       this.lag = [];
       this.cost = [];
       this.rate = [];
+      this.gaps = [];
       this.slow = this.frames = this.palms = this.cut = 0;
       this.count();
     };

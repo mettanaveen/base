@@ -11,3 +11,5 @@ wget -qO- https://raw.githubusercontent.com/mettanaveen/base/main/pen-test/get.s
 Then close Obsidian fully, open it, turn on **Base Pen test** in Settings, Community plugins, and tap the pen icon or run the command **Open the pen test**.
 
 To remove it: Settings, Community plugins, Base Pen test, Uninstall. Then delete `Pen test.basepen`.
+
+The icons in `web` are from Lucide (ISC licence, https://lucide.dev/license).

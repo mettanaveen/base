@@ -1,1 +1,1 @@
-{ "compilerOptions": { "target": "ES2020", "module": "ESNext", "moduleResolution": "bundler", "strict": true, "noUncheckedIndexedAccess": false, "skipLibCheck": true, "lib": ["ES2021", "DOM", "DOM.Iterable"], "types": [] }, "include": ["src"] }
+{ "compilerOptions": { "target": "ES2020", "module": "ESNext", "moduleResolution": "bundler", "strict": true, "resolveJsonModule": true, "noUncheckedIndexedAccess": false, "skipLibCheck": true, "lib": ["ES2021", "DOM", "DOM.Iterable"], "types": [] }, "include": ["src"] }
