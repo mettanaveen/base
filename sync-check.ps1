@@ -65,7 +65,7 @@
     Write-Host '  Looking in your Drive, one moment...'
     $found = @{}
     foreach ($o in @(Find "name = 'Obsidian' and mimeType = '$isFolder' and trashed = false")) { foreach ($f in @(Find "'$($o.id)' in parents and mimeType = '$isFolder' and trashed = false")) { if (-not $f.name.StartsWith('.')) { $found[$f.id] = "Obsidian/$($f.name)" } } }
-    foreach ($b in @(Find "name = 'Base' and mimeType = '$isFolder' and trashed = false")) { foreach ($p in @($b.parents)) { if ($p -and -not $found.ContainsKey($p)) { $f = Info $p; if (-not $f.trashed) { $found[$p] = $f.name } } } }
+    foreach ($b in @(Find "name = 'Base' and mimeType = '$isFolder' and trashed = false")) { if ($b.name -cne 'Base') { continue }; foreach ($p in @($b.parents)) { if ($p -and -not $found.ContainsKey($p)) { $f = Info $p; if (-not $f.trashed -and $f.name -ne 'Obsidian') { $found[$p] = $f.name } } } }
     # the folder this PC uses now, found the way GSync finds it, without making a new one
     $mine = @()
     if ($uses -match '^id:\s*([\w-]{10,})$' -or $uses -match 'drive\.google\.com/(?:drive/(?:u/\d+/)?folders/|open\?id=)([\w-]{10,})') { $mine = @($Matches[1]) }
