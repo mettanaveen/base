@@ -16,6 +16,7 @@ const plus = (x: number, y: number, r = 2.5) => p(`M${x - r} ${y}h${2 * r}M${x} 
 const SET: Record<string, string> = {
   // places
   "house": p("M4 10.500 12 4l8 6.500V20h-5.500v-6h-5v6H4z"), "folder": fold, "folder-closed": fold, "folder-open": p("M3 19V5h6l2 3h8v3M3 19l3-8h16l-3 8z"),
+  "eye": p("M2.500 12 7 7h10l4.500 5L17 17H7zM10 10h4v4h-4z"), "eye-off": p("M2.500 12 7 7h10l4.500 5L17 17H7zM10 10h4v4h-4zM4 20.500 20 3.500"),
   "folder-plus": fold + plus(12, 13.5), "folder-minus": fold + p("M9.500 13.500h5"), "folder-input": fold + p("M7 13.500h8M12.500 11l2.500 2.500-2.500 2.500"), "folder-tree": p("M4 3v15h6M4 8h6M10 5h4l1 1.500h5V11H10zM10 15h4l1 1.500h5V21H10z"),
   "library": p("M4 4h4v16H4zM8 4h4v16H8zM14.200 5.100l3.900-1 3.800 15.400-3.900 1z"), "library-big": p("M4 4h5v16H4zM9 4h3v16H9zM14.200 5.100l3.900-1 3.800 15.400-3.900 1z"), "inbox": p("M3 13l3-8h12l3 8v6H3zM3 13h5.500l1 2.500h5l1-2.500H21"),
   "briefcase": p("M3 8h18v12H3zM9 8V4h6v4M3 13h18"), "archive": p("M3 4h18v5H3zM5 9v11h14V9M10 13h4"),

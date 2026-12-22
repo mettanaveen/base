@@ -42,7 +42,7 @@ export class Connect {
   group(f: TFile) { const s = this.p.store, a = s.areaOf(f); if (a) return "a:" + a.toLowerCase(); const h = s.homeOf(f); return h ? "p:" + s.trail(h)[0].path : ""; }
 
   async find(of: TFile): Promise<Match[]> {
-    of = this.page(of); const s = this.p.store, all = this.p.app.vault.getFiles().filter((f) => (f === of || KINDS.has(s.kind(f) ?? "")) && this.page(f) === f && f.path !== s.root() + "/How AI writes here.md");
+    of = this.page(of); const s = this.p.store, all = this.p.app.vault.getFiles().filter((f) => (f === of || (!s.hid(f.path) && KINDS.has(s.kind(f) ?? ""))) && this.page(f) === f && f.path !== s.root() + "/How AI writes here.md");
     const now = new Set(all.map((f) => f.path)); for (const k of this.docs.keys()) if (!now.has(k)) this.docs.delete(k);
     const docs: [TFile, Doc][] = []; let t = performance.now();
     for (const f of all) { docs.push([f, await this.doc(f)]); if (performance.now() - t > 12) { await sleep(0); t = performance.now(); } } // the page stays free to write on

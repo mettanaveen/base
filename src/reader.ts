@@ -1,3 +1,4 @@
+import { VOICE } from "./recorder";
 import { Live } from "./live";
 import { FileView, Notice, TFile, moment, setIcon, Modal } from "obsidian";
 import type BaseDesk from "./main";
@@ -141,7 +142,7 @@ export class VoiceBox {
     try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { new Notice("Couldn't use the microphone. Allow it for Obsidian in your device's settings.", 9000); return; }
     const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t)), chunks: Blob[] = [];
     const live = (this.live = new Live(this.p));
-    const rec = (this.rec = new MediaRecorder(this.stream, type ? { mimeType: type } : undefined)), made = this.made;
+    const rec = (this.rec = new MediaRecorder(this.stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: VOICE })), made = this.made;
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     this.kept = new Promise((ok) => { rec.onstop = () => void (async () => {
       try {

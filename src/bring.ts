@@ -1,7 +1,7 @@
 import { Modal, Notice, Platform, TFile, htmlToMarkdown, loadPdfJs, moment, normalizePath, setIcon } from "obsidian";
 import { giveOut } from "./study";
 import type BaseDesk from "./main";
-import { Pick } from "./modals";
+import { Confirm, Pick } from "./modals";
 
 // ---- opening zip files: EPUB, Word, Excel and PowerPoint are all zips ----
 const MOST = 300e6;
@@ -283,17 +283,69 @@ export class BackupSheet extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+/** The kind by its ending alone, also for files that belong to something else. */
+const kindOf = (f: TFile) => /^(m4a|webm|mp3|wav|ogg|aac)$/.test(f.extension) ? "audio" : /^(png|jpe?g|webp|gif|heic|svg)$/.test(f.extension) ? "image" : "";
+
 /** What takes up room. */
 export class StorageSheet extends Modal {
   constructor(private p: BaseDesk) { super(p.app); }
   onOpen() {
-    this.modalEl.addClass("bd-modal"); this.titleEl.setText("Storage"); const files = this.app.vault.getFiles(), s = this.p.store, size = (n: number) => (n > 1e9 ? (n / 1e9).toFixed(1) + " GB" : n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.ceil(n / 1e3) + " KB");
-    const names: Record<string, string> = { notebook: "Notebooks", pdf: "PDFs", audio: "Recordings", image: "Pictures and ink", board: "Drawings" }, sum = new Map<string, number>(); let all = 0;
-    for (const f of files) { const k = names[s.kind(f) ?? ""] ?? (f.extension === "md" ? "Notes, tasks and projects" : "Other files"); sum.set(k, (sum.get(k) ?? 0) + f.stat.size); all += f.stat.size; }
-    const row = (a: string, n: number, cls = "") => { const r = this.contentEl.createDiv({ cls: "bd-row " + cls }); r.createSpan({ cls: "bd-row-title", text: a }); r.createSpan({ cls: "bd-row-note", text: size(n) }); };
-    row("Everything", all, "bd-strong"); for (const [k, n] of [...sum].sort((a, b) => b[1] - a[1])) row(k, n);
-    this.contentEl.createDiv({ cls: "bd-under", text: "Trash, plugins and the dictionary are not counted." }); this.contentEl.createEl("h3", { text: "Biggest files" });
-    for (const f of files.sort((a, b) => b.stat.size - a.stat.size).slice(0, 8)) { const r = this.contentEl.createEl("button", { cls: "bd-row bd-row-main" }); r.createSpan({ cls: "bd-row-title", text: s.name(f) }); r.createSpan({ cls: "bd-row-note", text: size(f.stat.size) }); r.onclick = () => { this.close(); void this.p.openFile(f); }; }
+    this.modalEl.addClass("bd-modal"); this.titleEl.setText("Storage and clean-up"); void this.tidy(this.contentEl.createDiv()).catch((e) => new Notice((e as Error).message)); this.storage(this.contentEl.createDiv());
+  }
+  private size(n: number) { return n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.ceil(n / 1e3) + " KB"; }
+  /** Bytes in a folder that Obsidian does not list. */
+  private async weigh(dir: string): Promise<number> {
+    const fs = this.app.vault.adapter; if (!(await fs.exists(dir))) return 0;
+    const l = await fs.list(dir), got = await Promise.all([...l.files.map(async (f) => (await fs.stat(f))?.size ?? 0), ...l.folders.map((d) => this.weigh(d))]); return got.reduce((a, b) => a + b, 0);
+  }
+  private shown = "";
+  private storage(el: HTMLElement) {
+    el.empty(); const s = this.p.store, files = this.app.vault.getFiles(), groups = new Map<string, TFile[]>(), sum = (l: TFile[]) => l.reduce((n, f) => n + f.stat.size, 0), again = () => { this.p.eachDesk((v) => v.refresh()); this.storage(el); };
+    const names: Record<string, string> = { notebook: "Notebooks", pdf: "PDFs", audio: "Recordings", image: "Pictures and ink", board: "Drawings" };
+    for (const f of files) { const k = s.kept(f.path) && !["audio", "image"].includes(kindOf(f)) ? "Writing on PDFs" : names[s.kind(f) ?? kindOf(f)] ?? (f.extension === "md" ? "Notes, tasks and projects" : "Other files"); groups.set(k, [...(groups.get(k) ?? []), f]); }
+    el.createEl("h3", { text: "Storage" });
+    const row = (a: string, n: string, cls = "", tag: "div" | "button" = "div") => { const r = el.createEl(tag, { cls: "bd-row bd-size " + cls }); r.createSpan({ cls: "bd-row-title", text: a }); r.createSpan({ cls: "bd-row-note", text: n }); return r; };
+    row("Everything", this.size(sum(files)), "bd-strong");
+    for (const [k, l] of [...groups].sort((a, b) => sum(b[1]) - sum(a[1]))) {
+      const r = row(`${k} (${l.length})`, this.size(sum(l)), this.shown === k ? "is-open" : "", "button"); r.setAttr("aria-expanded", String(this.shown === k)); r.onclick = () => { this.shown = this.shown === k ? "" : k; this.storage(el); };
+      if (this.shown !== k) continue;
+      const big = [...l].sort((a, b) => b.stat.size - a.stat.size).slice(0, 15), box = el.createDiv({ cls: "bd-sizes" });
+      for (const f of big) {
+        const x = box.createDiv({ cls: "bd-row bd-tidy" }), w = x.createEl("button", { cls: "bd-row-main" }); w.createDiv({ cls: "bd-row-title", text: s.name(f) }); w.createDiv({ cls: "bd-under", text: `${this.size(f.stat.size)} · ${moment(f.stat.mtime).format("D MMM YYYY")}` }); w.onclick = () => { this.close(); void this.p.openFile(f); };
+        // Parts of a notebook, and files the tools need, go only with what they belong to.
+        if (s.kind(f)) x.createEl("button", { cls: "bd-button", text: "Move to Trash" }).onclick = (e) => { (e.currentTarget as HTMLButtonElement).disabled = true; void this.p.trash([f]).then(again, (e) => new Notice((e as Error).message)); };
+      }
+      if (l.length > big.length) box.createDiv({ cls: "bd-under", text: `The ${big.length} biggest of ${l.length}.` });
+    }
+    const more = el.createDiv(); void this.apart(more).catch((e) => new Notice((e as Error).message));
+  }
+  /** Trash and the offline downloads: on this device, but not among your files. */
+  private async apart(el: HTMLElement) {
+    const p = this.p, fs = this.app.vault.adapter, fine = `${this.app.vault.configDir}/plugins/finenotes`, own = `${this.app.vault.configDir}/plugins/base-desk/dictionary`;
+    const parts: [string, string[]][] = [["Dictionary", [own]], ["Speech to text", ["speech-tiny", "speech-base"].map((d) => `${fine}/${d}`)], ["Translation", [`${fine}/translation`]], ["Text in pictures", [`${fine}/ocr`]]];
+    const all = await Promise.all(parts.map(async ([n, d]) => [n, d, (await Promise.all(d.map((x) => this.weigh(x)))).reduce((a, b) => a + b, 0)] as [string, string[], number])), list = await p.store.trashed(), bin = (await Promise.all(list.map((t) => this.weigh(t.dir)))).reduce((a, b) => a + b, 0);
+    el.empty(); el.createEl("h3", { text: "Also on this device" });
+    const line = (name: string, note: string, b: string, act: () => void) => { const r = el.createDiv({ cls: "bd-row bd-tidy" }), w = r.createDiv({ cls: "bd-row-main" }); w.createDiv({ cls: "bd-row-title", text: name }); w.createDiv({ cls: "bd-under", text: note }); r.createEl("button", { cls: "bd-button", text: b }).onclick = act; };
+    const then = (w: () => Promise<unknown>) => () => void w().then(() => this.apart(el)).catch((e) => new Notice((e as Error).message));
+    if (list.length) line("Trash", `${this.size(bin)}, ${list.length === 1 ? "1 thing" : list.length + " things"}. It takes up space until you empty it.`, "Empty", () => new Confirm(this.app, "Empty the trash?", "What is in it can't be brought back after this.", "Delete for good", then(async () => { for (const t of list) await p.store.forget(t); p.eachDesk((v) => v.refresh()); })).open());
+    for (const [n, dirs, size] of all) if (size) line(n, `${this.size(size)}, for use without internet`, "Remove", () => new Confirm(this.app, `Remove ${n.toLowerCase()} from this device?`, "You can download it again at any time.", "Remove", then(async () => { if (n === "Dictionary") await p.dictionary.remove(); else for (const d of dirs) if (await fs.exists(d)) await fs.rmdir(d, true); })).open());
+    if (!list.length && !all.some((x) => x[2])) el.createDiv({ cls: "bd-under", text: "No trash and no downloads." });
+  }
+  /** What can go, and what is hidden. Nothing goes without a tap, and all of it can come back from Trash. */
+  private async tidy(el: HTMLElement) {
+    const p = this.p, s = p.store, old = s.downloads(), none = await s.hollow(), hidden = p.settings.hidden.filter((d) => this.app.vault.getAbstractFileByPath(d)), bin = await s.trashed(); el.empty();
+    const again = () => { p.eachDesk((v) => v.refresh()); return this.tidy(el); };
+    const line = (name: string, note: string, acts: [string, () => Promise<unknown>][]) => {
+      const r = el.createDiv({ cls: "bd-row bd-tidy" }), w = r.createDiv({ cls: "bd-row-main" }).createDiv({ cls: "bd-row-title" }); w.createDiv({ text: name }); w.createDiv({ cls: "bd-under", text: note });
+      for (const [t, act] of acts) { const b = r.createEl("button", { cls: "bd-button", text: t }); b.onclick = () => { b.disabled = true; void act().then(again).catch((e) => { b.disabled = false; new Notice((e as Error).message); }); }; }
+    };
+    const hide = (d: string) => p.set({ hidden: [...new Set([...p.settings.hidden, d])] }, false);
+    el.createEl("h3", { text: "Can go" });
+    for (const d of old) { const n = this.app.vault.getFiles().filter((f) => f.path.startsWith(d.path + "/")).length; line(d.path, `Old download, ${n} files. The installed plugin does not need it.`, [...(s.hid(d.path) ? [] : [["Hide", () => hide(d.path)] as [string, () => Promise<unknown>]]), ["Move to Trash", () => s.trashFolder(d)]]); }
+    for (const d of none) line(d.path, "Empty folder", [["Move to Trash", () => s.trashFolder(d)]]);
+    if (!old.length && !none.length) el.createDiv({ cls: "bd-under", text: "Nothing left over." });
+    if (bin.length) line("In Trash", bin.length === 1 ? "1 thing" : `${bin.length} things`, [["Open", async () => { this.close(); await p.openDesk(); p.eachDesk((v) => v.go("trash")); }]]);
+    if (hidden.length) { el.createEl("h3", { text: "Hidden" }); for (const d of hidden) line(d, "Not shown in Library, Home and lists", [["Show again", () => p.set({ hidden: p.settings.hidden.filter((x) => x !== d) }, false)]]); }
   }
   onClose() { this.contentEl.empty(); }
 }

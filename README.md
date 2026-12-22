@@ -1,4 +1,4 @@
-# Base Desk 0.2.7
+# Base Desk 0.2.8
 
 One black and white desk in Obsidian for notebooks, drawings, reading, meetings, tasks, projects and AI. It needs Obsidian 1.13 or newer.
 
@@ -9,11 +9,11 @@ FineNotes (notebooks, pen, PDF markup), Excalidraw (boards), TaskNotes (repeats,
 Works on iPad, iPhone, Android phones and tablets, Windows, Mac and Linux. Android has been tested in simulation only; reports are welcome.
 
 1. Back up your vault.
-2. Download `base-desk-0.2.7.zip` from [Releases](https://github.com/mettanaveen/base/releases) and unzip it. You need the folder `base-desk` inside it.
+2. Download `base-desk-0.2.8.zip` from [Releases](https://github.com/mettanaveen/base/releases) and unzip it. You need the folder `base-desk` inside it.
 3. Put that folder in your vault, under `.obsidian/plugins/`. Make the `plugins` folder if it is not there.
    - **Computer:** `.obsidian` is a hidden folder; turn on hidden files to see it.
    - **Android:** turn on "Show hidden files" in the file app. The vault must be in device storage, not app storage.
-   - **iPad and iPhone:** the Files app does not show `.obsidian`. Let your sync bring the folder, or use the free app iSH: put the unzipped `base-desk-0.2.7` folder in your vault, then run `mkdir -p /mnt/v`, `mount -t ios . /mnt/v` (choose your vault), `cd /mnt/v` and `cp -r base-desk-0.2.7/base-desk .obsidian/plugins/`.
+   - **iPad and iPhone:** the Files app does not show `.obsidian`. Let your sync bring the folder, or use the free app iSH: put the unzipped `base-desk-0.2.8` folder in your vault, then run `mkdir -p /mnt/v`, `mount -t ios . /mnt/v` (choose your vault), `cd /mnt/v` and `cp -r base-desk-0.2.8/base-desk .obsidian/plugins/`.
 4. Close Obsidian fully and open it again. In Settings, Community plugins, turn on **Base Desk**.
 5. If you have FineNotes, Excalidraw, TaskNotes or Git as separate plugins, turn them **off**, but do not uninstall them: that would delete the pens and settings Base Desk goes on using.
 
@@ -64,6 +64,16 @@ Select words and one small bar appears just above them. On a tablet or phone, dr
 ## History
 
 Every change on a project is noted: when, what and where. Open an entry to see the lines that came and went, or to bring that version back. It starts on the day you install this. Handwriting is noted by page and time; old versions of handwriting can't be brought back.
+
+## Hiding and cleaning up
+
+- The ••• menu of a folder in Library has **Hide folder**, **Delete folder and everything in it** and **Delete folder, keep the files**. A single file has **Hide** too. Hiding changes nothing in the file, and tasks and projects inside go on as before.
+- **2 hidden** at the top of Library shows hidden things again.
+- **All tools, Storage and clean-up** finds old Base Desk downloads and empty folders, and lists what is hidden.
+- The same window shows the space used by PDFs, recordings, pictures, notebooks and drawings. Tap one for its biggest files. Trash and the offline downloads (speech, translation, dictionary) are listed with their size and can be cleared.
+- Voice is recorded in speech quality, about 29 MB an hour.
+- Unzipped Base Desk downloads are hidden by themselves. AI chats are in AI chat, and in Library when you search.
+- What you delete goes to Trash as one thing and can be put back.
 
 ## Working with someone
 

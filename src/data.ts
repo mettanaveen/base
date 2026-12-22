@@ -63,6 +63,9 @@ export function taskConfig(app: App, root: string) {
   };
 }
 
+/** In the trash: the name of a folder that was thrown away whole. */
+const FOLDER_MARK = ".base-desk-folder";
+
 export class Store {
   constructor(public app: App, public root: () => string) {}
 
@@ -76,6 +79,8 @@ export class Store {
   /** The notebook that holds the writing on a PDF, and back. Set by the plugin. */
   twinOf: (pdf: TFile) => TFile | null = () => null;
   bookOf: (f: TFile) => TFile | null = () => null;
+  /** In a folder that was hidden from the lists. Its tasks and projects go on as before. */
+  hid: (path: string) => boolean = () => false;
   /** The PDF of a notebook that is older than Base Desk; it is shown only with that PDF. */
   older: (f: TFile) => TFile | null = () => null;
   /** A notebook lives in a folder of its own. */
@@ -498,7 +503,43 @@ export class Store {
     }
   }
 
-  async trashed(): Promise<{ when: string; path: string; paths: string[]; dir: string }[]> {
+  /** A whole folder with all that is in it, as one thing in the trash. Writing on its PDFs goes along. */
+  async trashFolder(d: TFolder) {
+    const v = this.app.vault, fs = v.adapter, base = `${this.bin}/${moment().format("YYYYMMDD-HHmmss-SSS")}`, name = d.path, move = new Set<string>();
+    if (d.isRoot() || name === this.root() || this.root().startsWith(name + "/")) throw new Error("This folder holds what Base Desk needs.");
+    const walk = async (at: string): Promise<string[]> => { const l = await fs.list(at), out = [...l.files]; for (const x of l.folders) out.push(...(await walk(x))); return out; };
+    for (const f of v.getFiles()) if (f.path.startsWith(name + "/")) for (const p of await this.withPages(f)) move.add(p);
+    for (const p of await walk(name)) move.add(p); // also files Obsidian does not show
+    const dir = async (p: string) => { const parts = p.split("/"); for (let i = 1; i <= parts.length; i++) { const x = parts.slice(0, i).join("/"); if (!(await fs.exists(x))) await fs.mkdir(x); } };
+    await dir(base); await fs.write(`${base}/${FOLDER_MARK}`, name);
+    for (const path of move) {
+      const to = `${base}/${path}`; await dir(to.split("/").slice(0, -1).join("/"));
+      if (!(await fs.exists(path)) && (await fs.exists(to))) continue;
+      try { await fs.rename(path, to); } catch (e) { if ((await fs.exists(path)) || !(await fs.exists(to))) throw e; }
+    }
+    // Only an empty folder is really removed.
+    if ((await fs.exists(name)) && (await walk(name)).length) throw new Error(`Some files in "${name}" could not be moved to Trash. The folder stays.`);
+    const left = v.getFolderByPath(name); if (left) await v.delete(left, true); else if (await fs.exists(name)) await fs.rmdir(name, true);
+  }
+
+  /** Unzipped downloads of Base Desk: a folder with a "base-desk" folder that holds the plugin. Obsidian does not use them. */
+  downloads(): TFolder[] {
+    const out = new Set<TFolder>();
+    for (const f of this.app.vault.getFiles()) if (/(^|\/)base-desk\/manifest\.json$/.test(f.path)) { const own = f.parent!, up = own.parent; const d = up && !up.isRoot() && /^base-desk[-\d. ]*$/i.test(up.name) ? up : own; if (!this.root().startsWith(d.path + "/") && d.path !== this.root()) out.add(d); }
+    return [...out];
+  }
+  /** Folders with nothing in them, also no hidden files. The ones that Base Desk or a notebook needs are left out. */
+  async hollow(): Promise<TFolder[]> {
+    const v = this.app.vault, own = v.getFiles().map((f) => this.ownDir(f)?.path).filter((x): x is string => !!x), out: TFolder[] = [];
+    const bare = async (d: string): Promise<boolean> => { const l = await v.adapter.list(d); if (l.files.length) return false; for (const x of l.folders) if (!(await bare(x))) return false; return true; };
+    for (const d of v.getAllFolders(false).sort((a, b) => a.path.length - b.path.length)) {
+      const p = d.path; if (p === this.root() || p.startsWith(this.root() + "/") || this.root().startsWith(p + "/") || p === "FineNotes inbox" || own.some((o) => p === o || p.startsWith(o + "/")) || out.some((o) => p.startsWith(o.path + "/"))) continue;
+      if (await bare(p)) out.push(d);
+    }
+    return out;
+  }
+
+  async trashed(): Promise<{ when: string; path: string; paths: string[]; dir: string; folder?: boolean }[]> {
     const fs = this.app.vault.adapter;
     if (!(await fs.exists(this.bin))) return [];
     const out = [];
@@ -506,15 +547,16 @@ export class Store {
       const paths: string[] = [];
       const walk = async (d: string) => { const l = await fs.list(d); paths.push(...l.files); for (const x of l.folders) await walk(x); };
       await walk(dir);
-      const own = paths.map((p) => p.slice(dir.length + 1)).sort((a, b) => a.length - b.length);
+      const all = paths.map((p) => p.slice(dir.length + 1)).sort((a, b) => a.length - b.length), own = all.filter((p) => p !== FOLDER_MARK);
+      if (own.length < all.length) { out.push({ when: dir.split("/").pop()!, path: (await fs.read(`${dir}/${FOLDER_MARK}`)).trim(), paths: own, dir, folder: true }); continue; }
       if (own.length) out.push({ when: dir.split("/").pop()!, path: own.find((p) => !/(^|\/)Pages\//.test(p)) ?? own[0], paths: own, dir });
     }
     return out.sort((a, b) => b.when.localeCompare(a.when));
   }
 
-  async restore(t: { dir: string; path: string; paths: string[] }) {
+  async restore(t: { dir: string; path: string; paths: string[]; folder?: boolean }) {
     const fs = this.app.vault.adapter;
-    if (t.paths.length > 1 && (await fs.exists(t.path))) throw new Error(`Something else is now at ${t.path}. Rename that first.`);
+    if (t.folder) await this.folder(t.path); else if (t.paths.length > 1 && (await fs.exists(t.path))) throw new Error(`Something else is now at ${t.path}. Rename that first.`);
     let back = t.path;
     for (const p of [...t.paths].sort((a, b) => b.length - a.length)) {
       let to = p;

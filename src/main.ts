@@ -24,8 +24,8 @@ import { Sticky } from "./sticky";
 import { Keyboard } from "./keyboard";
 import { AcceptTasks, PickCommand, TaskSheet, Tool, Pick, Ask } from "./modals";
 
-interface Settings { root: string; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
-const DEFAULTS: Settings = { root: "Base", quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false,
+interface Settings { root: string; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; hidden: string[]; seen: string[]; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
+const DEFAULTS: Settings = { root: "Base", quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, hidden: [], seen: [], margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false,
   tools: ["notebook", "board", "record", "import", "web", "ai"], dressed: false, ai: AI_DEFAULTS, cal: { apple: null, links: [] } };
 
 const AI_NOTE = (root: string) => `# How an AI writes here
@@ -88,6 +88,7 @@ export default class BaseDesk extends Plugin {
     this.history = new History(this.app, this.store, this.deviceId());
     this.history.person = () => this.me;
     const path = (p?: string) => this.app.vault.getFileByPath(p ?? "");
+    this.store.hid = (p) => this.settings.hidden.some((d) => p === d || p.startsWith(d + "/"));
     this.store.older = (f) => { const own = Object.entries(this.settings.older).find(([, t]) => t === f.path)?.[0]; return own ? path(own) : null; };
     this.store.twinOf = (pdf) => path(this.settings.inked[pdf.path]) ?? path(this.settings.older[pdf.path]) ?? this.app.vault.getMarkdownFiles().find((f) => f.path.startsWith(this.store.keptDir() + "/") && /\.notebook\.md$/.test(f.path) && this.store.bookOf(f)?.path === pdf.path) ?? null;
     this.store.bookOf = (f) => {
@@ -104,6 +105,7 @@ export default class BaseDesk extends Plugin {
     this.register(() => { if (this.calc?.calculator?.isOpen) this.calc.toggleCalculator(); Win.closeAll(); this.sideBar?.remove(); });
     this.history.onChange = () => this.eachDesk((v) => v.historyChanged());
     this.previews = new Previews(this.app, this.engines);
+    this.previews.twin = (f) => this.store.twinOf(f);
     this.ai = new AI(this.app, () => this.settings.ai);
     this.registerView(CHAT, (leaf) => new ChatView(leaf, this));
     this.select = new SelectBar(this);
@@ -132,7 +134,7 @@ export default class BaseDesk extends Plugin {
       // Registered late: at start-up Obsidian reports every old file as created.
       this.registerEvent(this.app.vault.on("create", (f) => { if (f instanceof TFile) { void this.arrived(f); void this.history.created(f); } }));
       this.registerEvent(this.app.vault.on("modify", (f) => { if (f instanceof TFile) void this.history.changed(f); }));
-      this.registerEvent(this.app.vault.on("rename", (f, from) => { if (f instanceof TFile) { void this.history.moved(f, from); void this.followed(f.path, from); } }));
+      this.registerEvent(this.app.vault.on("rename", (f, from) => { if (f instanceof TFile) { void this.history.moved(f, from); void this.followed(f.path, from); } if (this.settings.hidden.includes(from)) void this.set({ hidden: this.settings.hidden.map((d) => d === from ? f.path : d) }, false); }));
       this.registerEvent(this.app.workspace.on("file-open", (f) => { if (f && this.store.kind(f)) { this.last = f.path; void this.history.say("opened", f); } }));
       // The metadata cache may still be filling just after start.
       window.setTimeout(() => this.registerInterval(this.cal.start()), 6000);
@@ -149,7 +151,7 @@ export default class BaseDesk extends Plugin {
       void this.aiNote();
       // Moving and renaming must never wait for a question about links. Set once; it can be changed back in Obsidian.
       const vault = this.app.vault as any; if (!this.app.loadLocalStorage("base-desk-links")) { this.app.saveLocalStorage("base-desk-links", "1"); if (!vault.getConfig?.("alwaysUpdateLinks")) vault.setConfig?.("alwaysUpdateLinks", true); }
-      window.setTimeout(() => void this.tuckIn().then(() => this.pairOlder()).catch((e) => console.error("Base Desk: writing on PDFs", e)), 4000);
+      window.setTimeout(() => void this.tuckIn().then(() => this.pairOlder()).then(() => this.putAside()).catch((e) => console.error("Base Desk: writing on PDFs", e)), 4000);
     });
     this.register(() => {
       document.body.removeClasses([...document.body.classList].filter((c) => c.startsWith("bd-")));
@@ -236,8 +238,9 @@ export default class BaseDesk extends Plugin {
     };
     this.eachDesk((v) => v.refresh());
   }
-  async putBack(t: { dir: string; path: string; paths: string[] }) {
+  async putBack(t: { dir: string; path: string; paths: string[]; folder?: boolean }) {
     const path = await this.store.restore(t);
+    if (t.folder) return;
     for (let i = 0; i < 30 && !this.app.vault.getFileByPath(path); i++) await sleep(100);
     const f = this.app.vault.getFileByPath(path);
     if (f) { for (let i = 0; i < 20 && f.extension === "md" && !this.app.metadataCache.getFileCache(f); i++) await sleep(50); await this.history.say("restored", f); }
@@ -308,7 +311,7 @@ export default class BaseDesk extends Plugin {
   }
   /** Put words at the end of a note of your choice. */
   addToNote(text: string, source = "") {
-    const files = this.app.vault.getMarkdownFiles().filter((f) => ["note", "thought", "project", "meeting"].includes(this.store.kind(f) ?? "")).sort((a, b) => b.stat.mtime - a.stat.mtime);
+    const files = this.app.vault.getMarkdownFiles().filter((f) => !this.store.hid(f.path) && ["note", "thought", "project", "meeting"].includes(this.store.kind(f) ?? "")).sort((a, b) => b.stat.mtime - a.stat.mtime);
     if (!files.length) { new Notice("There are no notes yet."); return; }
     new PickFile(this, files, "Add to which note?", (f) => void this.app.vault.process(f, (t) => t.replace(/\s*$/, "\n\n") + text.trim() + (source ? "\n\n" + source : "") + "\n").then(() => new Notice(`Added to ${this.store.name(f)}.`))).open();
   }
@@ -355,7 +358,7 @@ export default class BaseDesk extends Plugin {
       { id: "related", name: "Related pages", icon: "bd-related", group: "Look things up", run: () => { const f = this.app.workspace.getActiveFile(); if (f && this.connect.fits(f)) void openRelated(this, f); else new Notice("Open a page first."); } },
       { id: "vocabulary", name: "Vocabulary", icon: "book-plus", group: "Look things up", run: () => void openVocabulary(this) },
       { id: "compare", name: "Compare two files", icon: "columns-2", group: "Look things up", run: () => new CompareSheet(this).open() },
-      { id: "backup", name: "Encrypted backup", icon: "lock", group: "Keep safe", run: () => new BackupSheet(this).open() }, { id: "storage", name: "Storage", icon: "hard-drive", group: "Keep safe", run: () => new StorageSheet(this).open() });
+      { id: "backup", name: "Encrypted backup", icon: "lock", group: "Keep safe", run: () => new BackupSheet(this).open() }, { id: "storage", name: "Storage and clean-up", icon: "hard-drive", group: "Keep safe", run: () => new StorageSheet(this).open() });
     out.push({ id: "commands", name: "Every command", icon: "list", group: "Obsidian", run: () => new PickCommand(this).open() });
     out.push({ id: "files", name: "Files", icon: "folder-tree", group: "Obsidian", run: () => this.app.workspace.leftSplit.toggle() },
       { id: "links", name: "Links", icon: "link", group: "Obsidian", run: () => this.app.workspace.rightSplit.toggle() });
@@ -544,6 +547,11 @@ export default class BaseDesk extends Plugin {
   private pathOf(l: WorkspaceLeaf) { return l.getViewState().state?.file as string | undefined; }
 
   /** Writing on PDFs from before moves out of sight, next to nothing changes for the PDF. */
+  /** Old downloads and our own page for AIs are not things you made: hidden once. "Show again" is respected afterwards. */
+  async putAside() {
+    const { hidden, seen } = this.settings, guide = this.store.root() + "/How AI writes here.md", fresh = [...this.store.downloads().map((d) => d.path), ...(this.app.vault.getFileByPath(guide) ? [guide] : [])].filter((p) => !seen.includes(p));
+    if (fresh.length) { await this.set({ seen: [...seen, ...fresh], hidden: [...new Set([...hidden, ...fresh])] }, false); this.eachDesk((v) => v.refresh()); }
+  }
   /** Notebooks that FineNotes made from a PDF before Base Desk was here. They stay where they are and are shown with their PDF. */
   async pairOlder() {
     const files = this.app.vault.getFiles(), low = (s: string) => s.toLowerCase(), pdfs = files.filter((f) => f.extension === "pdf"), found: Record<string, string> = {};

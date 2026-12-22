@@ -128,7 +128,7 @@ export class ChatView extends ItemView {
     const m = new Menu(), now = this.plugin.lastFile();
     if (now) m.addItem((i) => i.setTitle("The page I'm on: " + this.plugin.store.name(now)).setIcon("file-text").onClick(() => void this.add(now)));
     m.addItem((i) => i.setTitle("Another note, board or picture").setIcon("search").onClick(() => {
-      const files = this.app.vault.getFiles().filter((f) => { const k = this.plugin.store.kind(f); return k && k !== "audio" && k !== "pdf"; });
+      const files = this.app.vault.getFiles().filter((f) => { const k = this.plugin.store.kind(f); return !this.plugin.store.hid(f.path) && k && k !== "audio" && k !== "pdf"; });
       new PickFile(this.plugin, files, "Attach what?", (f) => void this.add(f)).open();
     }));
     if (this.ai.webs) m.addItem((i) => i.setTitle("Search the web once (may cost extra)").setIcon("globe").setChecked(this.web).onClick(() => { this.web = !this.web; new Notice(this.web ? "Your next question may search the web." : "Web search is off."); }));

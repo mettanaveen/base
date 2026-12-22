@@ -320,6 +320,8 @@ export class DeskView extends ItemView {
     if (kind !== "notebook") add("Duplicate", "copy", () => this.run(() => s.duplicate(f)));
     add("Move to a folder", "folder-tree", () => this.moveFiles([f]));
     m.addSeparator();
+    const shut = this.plugin.settings.hidden.includes(f.path);
+    if (kind !== "project" && kind !== "task" && kind !== "meeting" && (shut || !s.hid(f.path))) add(shut ? "Show again" : "Hide", shut ? "eye" : "eye-off", () => shut ? this.run(async () => { await this.plugin.set({ hidden: this.plugin.settings.hidden.filter((x) => x !== f.path) }, false); this.refresh(); }) : this.hideThese([f.path], `"${this.name(f)}" is hidden.`));
     add("Move to Trash", "trash-2", () => trashAsk(this.plugin, f, () => this.refresh()));
     m.showAtMouseEvent(e);
   }
@@ -338,9 +340,11 @@ export class DeskView extends ItemView {
     if (k === "thought" || k === "meeting" || k === "task" || k === "note") await this.store.setProject(f, p); else await this.store.attach(p, f);
   }
   /** Folders a person made or can use; not the ones the parts keep their own files in. */
+  /** Hidden folders are shown again for a moment, to look into them or bring them back. */
+  private seeHidden = false;
   private dirs() {
     const r = this.store.root(), own = new Set(this.app.vault.getFiles().map((f) => this.store.ownDir(f)?.path).filter(Boolean));
-    return this.app.vault.getAllFolders(false).map((d) => d.path).filter((d) => !(d === "FineNotes inbox" && !this.app.vault.getFolderByPath(d)?.children.length) && !d.startsWith(this.plugin.history.dir) && !this.store.kept(d + "/") && !new RegExp(`^${r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(History|Ink|AI|Tasks|Projects|Recordings)(/|$)`).test(d) && !d.split("/").some((_, i, all) => own.has(all.slice(0, i + 1).join("/"))) && !/(^|\/)(Pages|_mdbase|TaskNotes)(\/|$)/.test(d)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    return this.app.vault.getAllFolders(false).map((d) => d.path).filter((d) => (this.seeHidden || !this.store.hid(d)) && !(d === "FineNotes inbox" && !this.app.vault.getFolderByPath(d)?.children.length) && !d.startsWith(this.plugin.history.dir) && !this.store.kept(d + "/") && !new RegExp(`^${r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(History|Ink|AI|Tasks|Projects|Recordings)(/|$)`).test(d) && !d.split("/").some((_, i, all) => own.has(all.slice(0, i + 1).join("/"))) && !/(^|\/)(Pages|_mdbase|TaskNotes)(\/|$)/.test(d)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   }
   private newFolder(inside: string, then?: (d: string) => void) {
     new Ask(this.app, "New folder", "Name", "Make", (n) => this.run(async () => { const d = normalizePath((inside ? inside + "/" : "") + n.replace(/[\\/:*?"<>|#^[\]]/g, " ").trim()); await this.store.folder(d); if (then) then(d); else { this.folder = d; await this.render(true); } })).open();
@@ -349,15 +353,29 @@ export class DeskView extends ItemView {
     const list = ["", ...this.dirs().filter((d) => !not || (d !== not && !d.startsWith(not + "/"))), "\n"];
     new Pick(this.app, list as unknown as TFile[], (d) => (d as unknown as string) === "" ? "Top level" : (d as unknown as string) === "\n" ? "New folder" : (d as unknown as string), hint, (x) => { const d = x as unknown as string; if (d === "\n") this.newFolder("", done); else done(d); }).open();
   }
+  /** Says what was done, with a way back. */
+  private undoable(say: string, back: () => Promise<unknown>) {
+    const n = new Notice(say, 7000);
+    n.messageEl.createEl("button", { cls: "bd-notice-button", text: "Undo" }).onclick = () => { n.hide(); this.run(async () => { await back(); this.refresh(); }); };
+  }
+  private hideThese(paths: string[], say: string) {
+    this.run(async () => { const st = this.plugin.settings, fresh = paths.filter((p) => !st.hidden.includes(p)); await this.plugin.set({ hidden: [...st.hidden, ...fresh] }, false); this.picked = null; this.refresh(); this.undoable(say + " ", () => this.plugin.set({ hidden: this.plugin.settings.hidden.filter((p) => !fresh.includes(p)) }, false)); });
+  }
   private moveFiles(files: TFile[]) {
     this.pickFolder("Move to which folder?", "", (d) => this.run(async () => {
+      const moved: [string, string][] = [];
       for (const f of files) {
         const what = this.store.ownDir(f) ?? f, to = normalizePath(d ? `${d}/${what.name}` : what.name); // a notebook goes with its own folder
         if (to === what.path) continue;
         if (this.app.vault.getAbstractFileByPath(to)) throw new Error(`There is already a "${this.name(f)}" in ${d || "the top level"}.`);
-        await this.app.fileManager.renameFile(what, to);
+        const from = what.path; await this.app.fileManager.renameFile(what, to); moved.push([to, from]);
       }
-      this.picked = null; new Notice(`Moved to ${d || "the top level"}.`); this.refresh();
+      this.picked = null; this.refresh(); this.undoable(`Moved to ${d || "the top level"}. `, async () => {
+        for (const [to, from] of moved.reverse()) {
+          const f = this.app.vault.getAbstractFileByPath(to); if (!f) continue; if (this.app.vault.getAbstractFileByPath(from)) throw new Error(`Something else is now at ${from}.`);
+          const dir = from.split("/").slice(0, -1).join("/"); if (dir) await this.store.folder(dir); await this.app.fileManager.renameFile(f, from);
+        }
+      });
     }));
   }
   private folderMenu(e: MouseEvent, d: string) {
@@ -369,6 +387,19 @@ export class DeskView extends ItemView {
       add("Rename", "pencil", () => new Ask(this.app, "Rename folder", "Name", "Rename", (n) => { const x = n.replace(/[\\/:*?"<>|#^[\]]/g, " ").trim(); if (x) go(normalizePath((up ? up + "/" : "") + x)); }, name).open());
       add("Move to", "folder-input", () => this.pickFolder("Move this folder to", d, (to) => go(normalizePath((to ? to + "/" : "") + name))));
       m.addSeparator();
+      const st = this.plugin.settings, shut = st.hidden.includes(d), needed = this.store.root().startsWith(d + "/");
+      if (shut || (!needed && !this.store.hid(d))) add(shut ? "Show folder again" : "Hide folder", shut ? "eye" : "eye-off", () => this.run(async () => {
+        if (!shut) { this.hideThese([d], `"${name}" is hidden. Nothing in it was changed.`); return; }
+        await this.plugin.set({ hidden: st.hidden.filter((x) => x !== d) }, false); await this.render(true);
+      }));
+      if (!needed) add("Delete folder and everything in it", "trash-2", () => {
+        const n = this.app.vault.getFiles().filter((f) => f.path.startsWith(d + "/")).length;
+        new Confirm(this.app, `Delete "${name}" and everything in it?`, n ? `${n === 1 ? "1 file goes" : `${n} files go`} to Trash. You can put the folder back from there.` : "Obsidian sees no files in it. You can put the folder back from Trash.", "Delete everything", () => this.run(async () => {
+          const f = at(); if (!f) return; await this.store.trashFolder(f); if (this.folder === d || this.folder.startsWith(d + "/")) this.folder = up;
+          this.undoable(`"${name}" is in Trash. `, async () => { const t = (await this.store.trashed()).find((x) => x.folder && x.path === d); if (t) await this.plugin.putBack(t); });
+          await this.render(true);
+        })).open();
+      });
       add("Delete folder, keep the files", "folder-minus", () => new Confirm(this.app, `Delete the folder "${name}"?`, `What is in it moves to ${up || "the top level"}.`, "Delete folder", () => this.run(async () => {
         const f = at(); if (!f) return; const kids = [...f.children], clash = kids.find((c) => this.app.vault.getAbstractFileByPath(normalizePath((up ? up + "/" : "") + c.name))); if (clash) throw new Error(`"${clash.name}" is also in ${up || "the top level"}. Rename one of them first.`);
         for (const c of kids) await this.app.fileManager.renameFile(c, normalizePath((up ? up + "/" : "") + c.name)); if (!f.children.length) await this.app.fileManager.trashFile(f); this.folder = up; await this.render(true);
@@ -620,7 +651,7 @@ export class DeskView extends ItemView {
     this.addTask(day, "home", () => now, null, "Add a task for today");
 
     const on = this.section(two.createDiv(), "Continue", ["Library", () => this.go("library")]);
-    const ok = (f: TFile | null): f is TFile => !!f && ["notebook", "board", "pdf", "note", "project", "meeting"].includes(s.kind(f) ?? "") && !s.part(f) && !f.path.startsWith(s.root() + "/AI/");
+    const ok = (f: TFile | null): f is TFile => !!f && ["notebook", "board", "pdf", "note", "project", "meeting"].includes(s.kind(f) ?? "") && !s.part(f) && !s.hid(f.path) && !f.path.startsWith(s.root() + "/AI/");
     const last = [...new Set([...this.app.workspace.getLastOpenFiles().map((p) => { const f = this.file(p); return f && (s.bookOf(f) ?? f); }), ...this.app.vault.getFiles().sort((a, b) => b.stat.mtime - a.stat.mtime)])].filter(ok).slice(0, 3);
     if (!last.length) this.empty(on, "What you work on shows here.");
     else { const g = on.createDiv({ cls: "bd-shelf bd-home-last" }); for (const f of last) this.cover(g, f); }
@@ -628,7 +659,7 @@ export class DeskView extends ItemView {
     const more = this.plugin.settings.home.filter((id) => id in HOME_MORE);
     if (!more.length) return;
     const g = box.createDiv({ cls: "bd-home-more" });
-    const files = this.app.vault.getFiles().map((f) => ({ f, k: s.kind(f) })).sort((a, b) => b.f.stat.mtime - a.f.stat.mtime);
+    const files = this.app.vault.getFiles().filter((f) => !s.hid(f.path)).map((f) => ({ f, k: s.kind(f) })).sort((a, b) => b.f.stat.mtime - a.f.stat.mtime);
     if (more.includes("calendar")) this.monthSmall(this.pane(g, "calendar", "Daily", "calendar", () => this.go("daily")));
     if (more.includes("projects")) {
       const pj = s.all("project").filter((p) => !s.above(p) && s.fm(p).status !== "done");
@@ -1234,7 +1265,7 @@ export class DeskView extends ItemView {
     add("Files from this device", "download", () => this.importFiles(p));
     m.addSeparator();
     add("Something already here", "link", () => {
-      const files = this.app.vault.getFiles().filter((f) => { const k = this.store.kind(f); return k && k !== "project" && f.path !== p.path; });
+      const files = this.app.vault.getFiles().filter((f) => { const k = this.store.kind(f); return !this.store.hid(f.path) && k && k !== "project" && f.path !== p.path; });
       new Pick(this.app, files, (f) => this.name(f), "Add to " + this.name(p), (f) => this.run(() => this.putIn(f, p))).open();
     });
     m.showAtMouseEvent(e);
@@ -1341,7 +1372,7 @@ export class DeskView extends ItemView {
     if (page === "library") this.button(tools, "Import", "download", () => this.importFiles(null));
     this.iconButton(tools, "ellipsis", "All tools", () => this.toolBox());
 
-    const files = this.app.vault.getFiles().map((f) => ({ f, k: s.kind(f) })).filter((x): x is { f: TFile; k: Kind } => !!x.k && x.k !== "project" && x.k !== "task" && (!!this.query.trim() || !s.part(x.f)));
+    const files = this.app.vault.getFiles().filter((f) => (this.seeHidden || !s.hid(f.path)) && (!!this.query.trim() || !f.path.startsWith(s.root() + "/AI/"))).map((f) => ({ f, k: s.kind(f) })).filter((x): x is { f: TFile; k: Kind } => !!x.k && x.k !== "project" && x.k !== "task" && (!!this.query.trim() || !s.part(x.f)));
     const scope = page === "paper" ? files.filter(({ f, k }) => (k === "notebook" || k === "board") && !s.isReading(f, k)) : page === "reading" ? files.filter(({ f, k }) => s.isReading(f, k)) : files;
     const box = el.createDiv({ cls: "bd-seek-box" }); setIcon(box.createSpan(), "search");
     const i = box.createEl("input", { type: "search", cls: "bd-find-input", attr: { placeholder: "Search title, text or tags", "aria-label": "Search title, text or tags" } });
@@ -1353,18 +1384,21 @@ export class DeskView extends ItemView {
       const now = kinds.find(([k]) => k === this.filter)?.[1] ?? "All";
       this.tabs(el, kinds.map(([, l]) => l), now, (l) => { this.filter = kinds.find((x) => x[1] === l)![0]; void this.render(true); });
     }
-    if (this.folder && !this.app.vault.getFolderByPath(this.folder)) this.folder = "";
+    if (this.folder && (!this.app.vault.getFolderByPath(this.folder) || (!this.seeHidden && s.hid(this.folder)))) this.folder = "";
     const at = el.createDiv({ cls: "bd-folders" });
     if (this.folder) this.iconButton(at, "arrow-left", "Folder above", () => { this.folder = this.folder.split("/").slice(0, -1).join("/"); void this.render(true); }); else setIcon(at.createSpan({ cls: "bd-folders-mark" }), "folder");
     const where = at.createDiv({ cls: "bd-folders-name bd-crumbs" }), parts = this.folder ? this.folder.split("/") : [];
     const crumb = (t: string, d: string) => { if (d === this.folder) where.createSpan({ cls: "bd-strong", text: t }); else where.createEl("button", { cls: "bd-link", text: t }).onclick = () => { this.folder = d; void this.render(true); }; };
     crumb("All files", ""); parts.forEach((t, i) => { where.createSpan({ cls: "bd-under", text: "/" }); crumb(t, parts.slice(0, i + 1).join("/")); });
     if (this.folder) this.iconButton(at, "ellipsis", "This folder", (e) => this.folderMenu(e, this.folder));
+    const away = this.plugin.settings.hidden.filter((d) => this.app.vault.getAbstractFileByPath(d)).length;
+    if (away) at.createEl("button", { cls: "bd-link bd-hidden-link", text: this.seeHidden ? "Done" : `${away} hidden`, attr: { "aria-label": this.seeHidden ? "Hide them again" : "Show hidden folders and files" } }).onclick = () => { this.seeHidden = !this.seeHidden; void this.render(true); };
+    else this.seeHidden = false;
     this.iconButton(at, "folder-plus", "New folder", () => this.newFolder(this.folder));
     if (!this.query.trim()) {
       const near = this.dirs().filter((d) => d.split("/").slice(0, -1).join("/") === this.folder), count = (d: string) => scope.filter((x) => x.k !== "image" && x.k !== "audio" && x.f.path.startsWith(d + "/")).length;
       const show = near.map((d) => [d, count(d)] as [string, number]).filter(([d, n]) => n || page === "library" || !this.app.vault.getFolderByPath(d)?.children.length);
-      if (show.length) { const g = el.createDiv({ cls: "bd-dirs" }); for (const [d, n] of show) { const c = g.createDiv({ cls: "bd-dir" }), b = c.createEl("button", { cls: "bd-row-main" }); setIcon(b.createSpan({ cls: "bd-row-icon" }), "folder"); b.createSpan({ cls: "bd-row-title", text: d.split("/").pop()! }); b.createSpan({ cls: "bd-row-note", text: String(n) }); b.onclick = () => { this.folder = d; void this.render(true); }; this.iconButton(c, "ellipsis", "More for folder " + d.split("/").pop(), (e) => this.folderMenu(e, d)); } }
+      if (show.length) { const g = el.createDiv({ cls: "bd-dirs" }); for (const [d, n] of show) { const c = g.createDiv({ cls: "bd-dir" + (s.hid(d) ? " is-hidden" : "") }), b = c.createEl("button", { cls: "bd-row-main" }); setIcon(b.createSpan({ cls: "bd-row-icon" }), "folder"); b.createSpan({ cls: "bd-row-title", text: d.split("/").pop()! }); b.createSpan({ cls: "bd-row-note", text: s.hid(d) ? "Hidden" : String(n) }); b.onclick = () => { this.folder = d; void this.render(true); }; this.iconButton(c, "ellipsis", "More for folder " + d.split("/").pop(), (e) => this.folderMenu(e, d)); } }
     }
 
     const q = this.query.trim().toLowerCase(), words = q.split(/\s+/).filter(Boolean);
@@ -1426,7 +1460,7 @@ export class DeskView extends ItemView {
       if (s.kind(to) === "meeting") { const was = s.section(await this.app.vault.read(to), "Notes"); await s.setSection(to, "Notes", [was, text].filter(Boolean).join("\n\n")); } else await this.app.vault.process(to, (t) => t.replace(/\s*$/, "\n\n") + text + "\n");
       if (words(f)) await s.trash(f); else await settle(f);
     });
-    const pages = (k: string[]) => this.app.vault.getMarkdownFiles().filter((f) => k.includes(s.kind(f) ?? "") && !files.includes(f)).sort((a, b) => b.stat.mtime - a.stat.mtime);
+    const pages = (k: string[]) => this.app.vault.getMarkdownFiles().filter((f) => !s.hid(f.path) && k.includes(s.kind(f) ?? "") && !files.includes(f)).sort((a, b) => b.stat.mtime - a.stat.mtime);
     const row = (icon: string, name: string, under: string, w: () => void) => { const b = m.contentEl.createEl("button", { cls: "bd-place-row" }); setIcon(b.createSpan(), icon); const t = b.createDiv(); t.createDiv({ text: name }); t.createDiv({ cls: "bd-under", text: under }); b.onclick = () => { m.close(); w(); }; };
     const tasks = files.every((f) => s.kind(f) === "task");
     row("folder", "A project", "Or a project inside it, or a new one", () => new MoveSheet(this.plugin, files, () => this.run(async () => { for (const f of files) if (s.projectOf(f) && f.path.includes("/Inbox/")) await s.file(f); this.picked = null; this.refresh(); })).open());
@@ -1453,6 +1487,7 @@ export class DeskView extends ItemView {
     if (inbox) { this.button(b, "Choose a place", "folder-input", () => this.place(chosen())); this.button(b, "Copy", "copy", () => this.run(async () => { const out: string[] = []; for (const f of chosen()) out.push(f.extension === "md" && !this.store.fm(f).ink ? await this.plain(f) : `![[${f.path}]]`); await navigator.clipboard.writeText(out.join("\n\n")); new Notice("Copied."); })); }
     else this.button(b, "Project", "folder", () => new MoveSheet(this.plugin, chosen(), () => { this.picked = null; this.refresh(); }).open());
     if (!inbox) this.button(b, "Move", "folder-tree", () => this.moveFiles(chosen()));
+    if (!inbox && chosen().some((f) => !this.store.hid(f.path))) this.button(b, "Hide", "eye-off", () => { const l = chosen().filter((f) => !this.store.hid(f.path)); this.hideThese(l.map((f) => f.path), l.length === 1 ? "1 file is hidden." : `${l.length} files are hidden.`); });
     this.button(b, "Trash", "trash-2", () => { const files = chosen(); const go = () => { this.picked = null; this.run(() => this.plugin.trash(files)); }; if (files.length > 1) new Confirm(this.app, `Move ${files.length} things to Trash?`, "You can take them back out.", "Move to Trash", go).open(); else go(); });
   }
 
@@ -1508,6 +1543,7 @@ export class DeskView extends ItemView {
       const top = el.createDiv({ cls: "bd-trash-top" }); top.createSpan({ cls: "bd-strong", text: "Items in Trash" });
       const forget = (what: typeof list) => new Confirm(this.app, "Delete for good?", what.length === 1 ? `"${what[0].path}" can't be brought back after this.` : `${what.length} things can't be brought back after this.`, "Delete for good", () => this.run(async () => { for (const t of what) await this.store.forget(t); chosen = null; draw(); })).open();
       const sel = top.createEl("button", { cls: "bd-button", text: chosen ? "Done" : "Select" }); sel.disabled = !list.length; sel.onclick = () => { chosen = chosen ? null : new Set(); draw(); };
+      if (chosen?.size) this.button(top, `Put back ${chosen.size}`, "undo-2", () => this.run(async () => { for (const t of list.filter((x) => chosen!.has(x.dir))) await this.plugin.putBack(t); chosen = null; draw(); }));
       const bin = this.iconButton(top, "trash-2", chosen ? "Delete the selected things for good" : "Empty the trash", () => forget(chosen ? list.filter((t) => chosen!.has(t.dir)) : list)); bin.disabled = !list.length || chosen?.size === 0;
       if (!list.length) { this.empty(el, "Trash is empty."); el.createDiv({ cls: "bd-under", text: "Things you throw away on the Desk wait here. Throwing away a project keeps its pages and tasks." }); return; }
       for (const t of list) {
@@ -1515,7 +1551,7 @@ export class DeskView extends ItemView {
         if (chosen) { const c = r.createEl("input", { type: "checkbox", attr: { "aria-label": "Select " + t.path } }); c.checked = chosen.has(t.dir); c.onchange = () => { if (c.checked) chosen!.add(t.dir); else chosen!.delete(t.dir); draw(); }; }
         const w = r.createDiv({ cls: "bd-row-main" }).createDiv({ cls: "bd-row-title" });
         w.createDiv({ text: t.path.split("/").pop()!.replace(/\.(notebook|excalidraw)?\.?md$/, "") });
-        w.createDiv({ cls: "bd-under", text: `${t.path} · ${moment(t.when, "YYYYMMDD-HHmmss-SSS").format("D MMM, HH:mm")}` });
+        w.createDiv({ cls: "bd-under", text: `${t.path}${t.folder ? ` · folder with ${t.paths.length === 1 ? "1 file" : t.paths.length + " files"}` : ""} · ${moment(t.when, "YYYYMMDD-HHmmss-SSS").format("D MMM, HH:mm")}` });
         this.button(r, "Put back", "undo-2", () => this.run(async () => { await this.plugin.putBack(t); draw(); }));
         this.iconButton(r, "trash-2", "Delete for good: " + t.path, () => forget([t]));
       }

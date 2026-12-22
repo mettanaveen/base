@@ -105,7 +105,7 @@ export class DecisionSheet extends Modal {
     const foot = createDiv({ cls: "bd-modal-foot" }), ok = foot.createEl("button", { cls: "bd-solid", text: "Keep", type: "submit" }); ok.disabled = !d.text.trim();
     const first = area("Decision", "text", "What was decided?"); area("Why", "why", "The reason"); area("Alternatives", "other", "What else was considered?");
     const r = f.createDiv({ cls: "bd-form" }); r.createEl("label", { text: "Source" }); const src = r.createEl("button", { cls: "bd-button", type: "button", text: d.source || "Choose a note or file" });
-    src.onclick = () => new Pick(this.app, this.app.vault.getFiles().filter((x) => { const k = this.p.store.kind(x); return k && k !== "task" && k !== "project" && k !== "image"; }).sort((a, b) => b.stat.mtime - a.stat.mtime), (x) => this.p.store.name(x), "Where does it come from?", (x) => { d.source = x.path; src.setText(this.p.store.name(x)); }).open();
+    src.onclick = () => new Pick(this.app, this.app.vault.getFiles().filter((x) => { const k = this.p.store.kind(x); return !this.p.store.hid(x.path) && k && k !== "task" && k !== "project" && k !== "image"; }).sort((a, b) => b.stat.mtime - a.stat.mtime), (x) => this.p.store.name(x), "Where does it come from?", (x) => { d.source = x.path; src.setText(this.p.store.name(x)); }).open();
     f.appendChild(foot); f.onsubmit = (e) => { e.preventDefault(); this.close(); this.done(d); }; first.focus();
   }
 }
@@ -253,7 +253,7 @@ export class TaskSheet extends Modal {
     }
     const more = notes.createDiv({ cls: "bd-form" });
     more.createEl("button", { cls: "bd-link", text: "Link a note or file" }).onclick = () => {
-      const all = this.app.vault.getFiles().filter((f) => { const k = s.kind(f); return k && k !== "task" && k !== "project" && k !== "image"; }).sort((a, b) => b.stat.mtime - a.stat.mtime);
+      const all = this.app.vault.getFiles().filter((f) => { const k = s.kind(f); return !s.hid(f.path) && k && k !== "task" && k !== "project" && k !== "image"; }).sort((a, b) => b.stat.mtime - a.stat.mtime);
       new Pick(this.app, all, (f) => s.name(f), "Which note or file?", (f) => this.run(() => s.linkNote(this.file, f))).open();
     };
     more.createEl("button", { cls: "bd-link", text: "New note" }).onclick = () => new Ask(this.app, "New note for this task", "Name", "Make", (n) => this.run(async () => { await s.linkNote(this.file, await s.note(n, pr)); new Notice("Made and linked."); }), t.title).open();

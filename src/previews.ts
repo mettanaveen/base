@@ -30,6 +30,8 @@ export class Previews {
   }, { rootMargin: "200px" });
   private wants = new WeakMap<Element, () => Promise<void>>();
 
+  /** The notebook with the writing on a PDF. */
+  twin: (pdf: TFile) => TFile | null = () => null;
   constructor(private app: App, private engines: Engines) {}
   stop() { this.eye.disconnect(); this.queue = []; this.made.clear(); }
 
@@ -45,7 +47,7 @@ export class Previews {
         el.empty(); el.createDiv({ cls: "bd-mini", text: plainPage(await this.app.vault.cachedRead(file), kind === "meeting") });
         return;
       }
-      const src = kind === "notebook" ? await this.notebook(file) : kind === "board" ? await this.board(file) : kind === "pdf" ? await this.pdf(file) : null;
+      const src = kind === "notebook" ? await this.notebook(file) : kind === "board" ? await this.board(file) : kind === "pdf" ? await this.cover(file) : null;
       if (!src) return;
       this.made.set(key, src);
       if (this.made.size > KEEP) this.made.delete(this.made.keys().next().value!);
@@ -99,6 +101,11 @@ export class Previews {
     } finally { ea.destroy?.(); }
   }
 
+  /** A very big PDF is not opened only for a picture; its notebook can still show the first page. */
+  private async cover(file: TFile) {
+    const own = await this.pdf(file).catch(() => null); if (own) return own;
+    const t = this.twin(file); return t ? this.notebook(t) : null;
+  }
   private async pdf(file: TFile): Promise<string | null> {
     if (file.stat.size > 60e6) return null; // too big to open only for a picture
     const lib = await loadPdfJs();

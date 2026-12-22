@@ -91,7 +91,7 @@ export class Column {
     const split = l.parent.parent as unknown as { direction?: string; setDirection?: (d: string) => void } | null;
     if (split?.setDirection) { const flip = add(top, split.direction === "horizontal" ? "columns-2" : "rows-2", "Beside or below", () => { split.setDirection!(split.direction === "horizontal" ? "vertical" : "horizontal"); flip.empty(); setIcon(flip, split.direction === "horizontal" ? "columns-2" : "rows-2"); p.app.workspace.trigger("resize"); }); }
     add(top, "x", "Close this side", () => { const side = l.parent; for (const x of p.rootLeaves()) if (x.parent === side) x.detach(); });
-    add(bar, "file", "Choose another page", () => { const all = p.app.vault.getFiles().filter((f) => f !== file && p.store.kind(f)).sort((a, b) => b.stat.mtime - a.stat.mtime); new Pick(p.app, all, (f) => p.store.name(f), "Which page goes beside it?", (f) => void l.openFile(p.store.twinOf(f) ?? f)).open(); });
+    add(bar, "file", "Choose another page", () => { const all = p.app.vault.getFiles().filter((f) => f !== file && !p.store.hid(f.path) && p.store.kind(f)).sort((a, b) => b.stat.mtime - a.stat.mtime); new Pick(p.app, all, (f) => p.store.name(f), "Which page goes beside it?", (f) => void l.openFile(p.store.twinOf(f) ?? f)).open(); });
     const typed = (x: View) => x instanceof MarkdownView && !!x.file && !p.store.bookOf(x.file);
     add(bar, "link", "Link the two pages", () => {
       const other = (main.view as FileView).file, from = typed(main.view) ? other : typed(v) ? file : null, to = from === file ? other : file;
@@ -277,7 +277,7 @@ export class Column {
   }
   /** Rows that were buttons of their own; needed less often. */
   private room4(v: FileView, contents: [string, () => void]): Row[] {
-    return [["panel-left", contents[0], contents[1]], ["copy-plus", "Open another page beside it", () => { const all = this.plugin.app.vault.getFiles().filter((f) => f !== v.file && this.plugin.store.kind(f)).sort((a, b) => b.stat.mtime - a.stat.mtime); new Pick(this.plugin.app, all, (f) => this.plugin.store.name(f), "Which page goes beside it?", (f) => void this.beside(v, f)).open(); }],
+    return [["panel-left", contents[0], contents[1]], ["copy-plus", "Open another page beside it", () => { const all = this.plugin.app.vault.getFiles().filter((f) => f !== v.file && !this.plugin.store.hid(f.path) && this.plugin.store.kind(f)).sort((a, b) => b.stat.mtime - a.stat.mtime); new Pick(this.plugin.app, all, (f) => this.plugin.store.name(f), "Which page goes beside it?", (f) => void this.beside(v, f)).open(); }],
       ["maximize", "Full screen", () => document.body.toggleClass("bd-full", !document.body.hasClass("bd-full")), document.body.hasClass("bd-full")], ["panel-bottom-close", "Name and page bar", () => this.flipFoot(), this.plugin.settings.foot]];
   }
   /** Everything that is not needed at every moment. */

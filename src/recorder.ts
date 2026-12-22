@@ -7,6 +7,9 @@ import { Store } from "./data";
 /** Long recordings are cut into parts, so a crash loses minutes and not the meeting. */
 const PART_MS = 10 * 60 * 1000;
 
+/** Good for speech, and about 29 MB an hour. Devices would otherwise record as if it were music. */
+export const VOICE = 64000;
+
 export class Recorder {
   private stream: MediaStream | null = null;
   private rec: MediaRecorder | null = null;
@@ -43,7 +46,7 @@ export class Recorder {
 
   private next() {
     const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t));
-    const rec = new MediaRecorder(this.stream!, type ? { mimeType: type } : undefined);
+    const rec = new MediaRecorder(this.stream!, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: VOICE });
     const chunks: Blob[] = [];
     const n = ++this.part;
     const note = this.file!;
