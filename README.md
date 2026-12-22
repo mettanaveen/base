@@ -93,7 +93,7 @@ Base Desk can sync through your own Google Drive.
 
 **[Set up syncing, step by step](SYNC.md)**
 
-> A device says "up to date" but is empty? Its **Google Drive folder** has a different name. Copy the name from the device that works.
+> A device says "up to date" but is empty? Its **Google Drive folder** has a different name. Copy the name from the device that works. On Windows, the [sync check](SYNC.md#if-something-is-wrong) finds and fixes it for you.
 
 ## Where is it?
 

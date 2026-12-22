@@ -55,6 +55,14 @@ If you also want the same plugins and settings everywhere, turn on the four swit
 | A file named "(conflict …)" | Two devices changed it. Open both, keep what you need, delete the other |
 | A big file is missing | Raise **Max file size** in GSync. Keep it at 25 MB or more |
 
+**On Windows, let it check itself.** Open PowerShell and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/mettanaveen/base/main/sync-check.ps1 | iex
+```
+
+It shows the notes folders in your Drive, how many files each has, and which one this PC uses. Type the number of the right one and it is set. It deletes nothing and does not show your key.
+
 ## Working with someone else
 
 They use their own vault, their own Google account and their own key. Never give them yours: it can open your notes.
