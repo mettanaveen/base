@@ -1,3 +1,4 @@
+import { ChooseTools, type Known } from "./choose";
 import { RecordingsSheet } from "./recordings";
 import type { CalEvent } from "./cal";
 import { openRelated } from "./connect";
@@ -29,6 +30,9 @@ const SAID: Record<string, string> = { added: "Added", edited: "Changed", wrote:
 
 /** A changed line as a person would read it. */
 const said = (l: string) => l.replace(/!\[\[[^\]]*\.svg[^\]]*\]\]/g, "(handwriting)").replace(/!?\[\[(?:[^\]|]*\/)?([^\]|/]+?)(?:\|([^\]]*))?\]\]/g, (_, a, b) => b ?? a);
+
+const railNow: Known[] = [];
+export const chooseRail = (p: BaseDesk) => { if (railNow.length) new ChooseTools(p, "desk", railNow).open(); else new Notice("Open the Desk first."); };
 
 export class DeskView extends ItemView {
   page: Page = "home";
@@ -186,7 +190,7 @@ export class DeskView extends ItemView {
     const rail = into.createEl("nav", { cls: "bd-rail", attr: { "aria-label": "Desk" } });
     const waiting = this.store.inbox().length;
     const nav = (label: string, icon: string, act: (e: MouseEvent) => void, cls = "") => {
-      const b = rail.createEl("button", { cls: "bd-nav " + cls, attr: { "aria-label": label } });
+      const b = rail.createEl("button", { cls: "bd-nav " + cls + (this.plugin.settings.navOff.includes(label) ? " bd-off" : ""), attr: { "aria-label": label } }); if (!/^(Home|Settings|Add|More)$/.test(label) && !railNow.some((k) => k.name === label)) railNow.push({ icon, name: label });
       setIcon(b.createSpan({ cls: "bd-nav-icon" }), icon); b.createSpan({ cls: "bd-nav-label", text: label }); b.onclick = act;
       return b;
     };
@@ -237,6 +241,7 @@ export class DeskView extends ItemView {
     add("Web", "globe", () => this.plugin.web());
     add("Trash", "trash-2", () => this.trashSheet());
     m.addSeparator();
+    add("Choose your left bar", "sliders-horizontal", () => chooseRail(this.plugin));
     add("Close all other tabs", "x", () => this.plugin.tidy());
     add(this.plugin.settings.quiet ? "Show all of Obsidian" : "Hide Obsidian's clutter", "eye", () => this.run(() => this.plugin.set({ quiet: !this.plugin.settings.quiet })));
     add("Settings", "settings", () => this.plugin.openSettings());
@@ -1503,6 +1508,7 @@ export class DeskView extends ItemView {
     this.capture(sheet, "inbox", null, "Write anything. Sort it later.");
     if (!list.length) { this.empty(sheet, "All sorted. Whatever you drop here waits until you give it a place: words, lists, a table copied from Excel, pictures, files, handwriting."); return; }
     if (this.picked) this.pickBar(sheet, list, true);
+    if (list.length > 150) this.empty(sheet, `Showing the newest 150 of ${list.length}. Sort some, and the rest follow.`);
     for (const f of list.slice(0, 150)) {
       const k = this.store.kind(f) ?? "note", r = sheet.createDiv({ cls: "bd-row bd-in" });
       if (this.picked) { const c = r.createEl("input", { type: "checkbox", cls: "bd-in-pick", attr: { "aria-label": "Select " + this.name(f) } }); c.checked = this.picked.has(f.path); c.onchange = () => { if (c.checked) this.picked!.add(f.path); else this.picked!.delete(f.path); void this.render(); }; }

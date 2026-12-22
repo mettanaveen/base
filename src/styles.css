@@ -706,3 +706,13 @@ body.bd-paper .excalidraw :is(.Island, .main-menu-trigger, .help-icon, .zoom-act
 .goodobsidian-layers .goodobsidian-layers-head { display: flex; align-items: center; justify-content: space-between; text-align: left; padding: 0 4px 0 12px; }
 .goodobsidian-update-tip { display: none !important; } /* FineNotes is built in; it is updated with Base Desk */
 .bd-setup .bd-solid { margin: 10px 0; } .bd-setup .bd-form { align-items: stretch; } .bd-setup .bd-form textarea { flex: 1 0 100%; resize: vertical; } .bd-setup .bd-form input { flex: 1; } .bd-setup .bd-form .bd-solid { margin: 0; }
+.bd-tip { position: fixed; z-index: 80; pointer-events: none; padding: 6px 11px; background: var(--bd-ink); color: var(--bd-paper); font: 500 14px/1.3 var(--bd-font); white-space: nowrap; }
+.bd-tools button, .bd-select button { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+/* FineNotes' bar for held words and lassoed ink goes along with light and dark, like ours. */
+body.theme-light :is(.goodobsidian-selection-bar, .goodobsidian-selection-menu, .goodobsidian-table-bar) { --color-base-00: #fff; --color-base-10: #fff; --color-base-25: #ececec; --color-base-30: #cfcfcf; --color-base-35: #e2e2e2; --color-base-40: #cfcfcf; --color-base-50: #cfcfcf; --color-base-70: #111; --color-base-100: #111; --gob-sel-line: #111; color-scheme: light; }
+body :is(.goodobsidian-selection-bar, .goodobsidian-selection-menu, .goodobsidian-table-bar) { border-width: 1px !important; border-radius: 0; box-shadow: none; } body .goodobsidian-selection-bar { max-width: calc(100% - 16px); overflow-x: auto; } body .goodobsidian-selection-bar .goodobsidian-selection-button { flex: 0 0 auto; }
+.bd-tools .bd-off, .bd-rail .bd-off { display: none !important; }
+.goodobsidian-selection-bar { scrollbar-width: none; } .goodobsidian-selection-bar::-webkit-scrollbar { display: none; }
+.bd-choose-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; margin: 10px 0; }
+.bd-modal button.bd-choose-one { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px !important; justify-content: flex-start; border: 1px solid var(--bd-line) !important; color: var(--bd-soft); text-align: left; } .bd-modal button.bd-choose-one.is-on { border-color: var(--bd-ink) !important; color: var(--bd-ink); } .bd-choose-one span { display: flex; } .bd-choose-tick { margin-left: auto; }
+.bd-modal button.bd-choose-one { white-space: normal; line-height: 1.25; } .bd-choose-one > span { flex: none; } .bd-choose-one > span:nth-child(2) { flex: 1 1 0; min-width: 0; }

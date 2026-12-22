@@ -10,7 +10,7 @@ const TYPES = ["pointerdown", "pointermove", "pointerup", "pointercancel", "mous
  */
 export class PageWords {
   private root: HTMLElement; private pages = new Map<number, { el: HTMLElement; w: number }>(); private doc: any = null; private frame = 0; private dead = false; private ready = false; private was = ""; private from: { id: number; x: number; y: number; at: Range | null; went: boolean; touch: boolean } | null = null;
-  constructor(private p: BaseDesk, private v: FileView, private book: TFile, private done: () => void) {
+  constructor(private p: BaseDesk, private v: FileView, private book: TFile, private done: () => void, private first: number[] | null = null) {
     this.root = v.containerEl.createDiv({ cls: "bd-pagewords" });
     this.was = this.item(); if (this.was !== "pan") this.press("pan");
     for (const t of TYPES) window.addEventListener(t, this.hear, true); // the end of a drag can be over a handle, outside the page
@@ -51,6 +51,8 @@ export class PageWords {
       one.el.show(); if (one.w) one.el.setCssStyles({ transform: `translate(${r.left - a.x}px,${r.top - a.y}px) scale(${r.width / one.w})` });
     }
     if (!first) this.p.select.moved();
+    // Words that were held with the pen are held here too.
+    const f = this.first, b = seen.find(([i]) => i === at)?.[1]; if (f && b && this.pages.get(at)?.w) { this.first = null; const a = this.caret({ clientX: b.left + f[0] * b.width, clientY: b.top + f[1] * b.height }), z = this.caret({ clientX: b.left + f[2] * b.width, clientY: b.top + f[3] * b.height }), r = a && z ? whole(between(a, z)) : null; if (r?.toString().trim()) this.p.select.hold(r, this.root); }
   }
   private async fill(lib: any, one: { el: HTMLElement; w: number }, n: number) {
     const page = await this.doc.getPage(n), view = page.getViewport({ scale: 1 }), items = (await page.getTextContent()).items as any[]; if (this.dead) return;
@@ -76,10 +78,16 @@ export class PageWords {
     } else if (e.type === "pointerup") { this.from = null; if (!f.went) this.word(e); else if (!touch && this.p.select.held) this.p.select.hold(this.p.select.held.range, this.root); }
     else if (e.type === "pointercancel") this.from = null;
   };
-  private caret(e: PointerEvent) { return caretAt(e.clientX, e.clientY, this.root, this.p.select.held?.el); }
+  private caret(e: { clientX: number; clientY: number }) { return caretAt(e.clientX, e.clientY, this.root, this.p.select.held?.el); }
   private word(e: PointerEvent) {
     const r = this.caret(e), n = r?.startContainer; if (!r || !n) return; const t = n.textContent!, ok = /[\p{L}\p{N}'’-]/u; let a = r.startOffset, z = a;
     while (a > 0 && ok.test(t[a - 1])) a--; while (z < t.length && ok.test(t[z])) z++;
     if (a === z) return; r.setStart(n, a); r.setEnd(n, z); this.p.select.hold(r, this.root);
   }
+}
+/** Both ends moved out to whole words. */
+function whole(r: Range) {
+  const ok = /[\p{L}\p{N}'’-]/u, a = r.startContainer, z = r.endContainer; let i = r.startOffset, k = r.endOffset;
+  if (a.nodeType === 3) while (i > 0 && ok.test(a.textContent![i - 1])) i--; if (z.nodeType === 3) while (k < z.textContent!.length && ok.test(z.textContent![k])) k++;
+  r.setStart(a, i); r.setEnd(z, k); return r;
 }

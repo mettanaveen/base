@@ -1,4 +1,5 @@
 import { PageWords } from "./pagewords";
+import { ChooseTools, type Known } from "./choose";
 import { RecordingsSheet } from "./recordings";
 import { App, FileView, addIcon, MarkdownView, Menu, Modal, Notice, Platform, TFile, View, WorkspaceLeaf, loadPdfJs, setIcon } from "obsidian";
 import { between, caretAt } from "./select";
@@ -109,7 +110,7 @@ export class Column {
 
   private button(into: HTMLElement, icon: string, label: string, act: Act, menu = false) {
     const b = into.createEl("button", { cls: "bd-t" + (menu ? " has-menu" : ""), attr: { "aria-label": label } });
-    setIcon(b, icon);
+    setIcon(b, icon); b.dataset.icon = icon;
     b.onpointerdown = (e) => e.preventDefault(); // keep the words that are selected
     b.onclick = act;
     return b;
@@ -129,6 +130,7 @@ export class Column {
     else if (kind === "pdf") this.pdf(col, v, file);
     else if (kind === "board") stop = this.board(col, v, file);
     else this.note(col, v as MarkdownView, file);
+    this.chosen(col, v);
     const foot = this.foot(v, kind, file);
     els.push(foot.el);
     foot.update();
@@ -137,6 +139,19 @@ export class Column {
     return { side, kind, path: file.path, els, update: () => { foot.update(); drawer?.mark(); }, stop: () => { stop(); this.tidy.get(v)?.forEach((f) => f()); this.tidy.delete(v); this.flags.delete(v); side.drop(); if (drawer?.el) drawer.close(); void voice; } };
   }
 
+  /** The tools of the last page, for the sheet that chooses them, and the rows under More. */
+  private known: { here: Known[]; more: Known[] } | null = null; private under = new Map<View, () => Row[]>();
+  /** Draws every column anew. */
+  again() { for (const v of [...this.on.keys()]) this.drop(v); this.sync(); }
+  choose() { if (!this.known) { new Notice("Open a notebook, PDF or note first. Then its tools can be chosen."); return; } new ChooseTools(this.plugin, "page", this.known.here, this.known.more).open(); }
+  private chosen(col: HTMLElement, v: View) {
+    const s = this.plugin.settings, here: Known[] = [], fixed = ["Back to Desk", "More"], all = [...col.querySelectorAll<HTMLElement>("button.bd-t:not(.bd-paper-tool)")];
+    for (const b of all) { const name = b.getAttribute("aria-label") ?? ""; if (!name || fixed.includes(name)) continue; if (!here.some((k) => k.name === name)) here.push({ icon: b.dataset.icon ?? "", name }); if (s.toolsOff.includes(name)) b.addClass("bd-off"); }
+    const rows = this.under.get(v), at = all.find((b) => b.getAttribute("aria-label") === "More"), more: Known[] = [];
+    if (rows && at) for (const [icon, name] of rows()) if (icon !== "link" && icon !== "circle" && icon !== "circle-check" && !["Choose tools", "This file"].includes(name) && !here.some((k) => k.name === name)) more.push({ icon, name });
+    if (rows && at) for (const k of more) if (s.toolsOn.includes(k.name)) { const b = this.button(col, k.icon, k.name, () => rows().find((r) => r[1] === k.name)?.[2]()); at.before(b); }
+    this.known = { here, more };
+  }
   private flipFoot() { void this.plugin.set({ foot: !this.plugin.settings.foot }, false).then(() => document.body.toggleClass("bd-nofoot", !this.plugin.settings.foot)); }
   // ---- pages side by side, side notes, footnotes ----
   /** Puts a page to the right of this one. */
@@ -235,15 +250,42 @@ export class Column {
   private pick(col: HTMLElement, v: FileView, file: TFile) {
     let on: PageWords | null = null, strip: HTMLElement | null = null;
     const end = () => { const w = on; on = null; w?.close(); strip?.remove(); strip = null; b.removeClass("is-on"); v.containerEl.removeClass("bd-selecting"); };
-    const b = this.button(col, "bd-letter", "Select text", () => {
+    const go = (first: number[] | null) => {
       if (on) { end(); return; }
       const s = (v as any).surface, bg = s?.document?.pages?.[s.currentPage]?.backdrop, book = (bg?.kind === "pdf" ? this.plugin.app.vault.getFileByPath(bg.path) : null) ?? this.plugin.store.bookOf(file);
       if (!book) { new Notice("This page has no printed words."); return; }
-      b.addClass("is-on"); v.containerEl.addClass("bd-selecting"); on = new PageWords(this.plugin, v, book, end);
+      b.addClass("is-on"); v.containerEl.addClass("bd-selecting"); on = new PageWords(this.plugin, v, book, end, first);
       strip = v.containerEl.createDiv({ cls: "bd-strip-say" }); strip.createSpan({ text: Platform.isMobile ? "Tap a word, or draw across words with the Pencil." : "Click a word or drag across text." });
       strip.createEl("button", { text: "Done" }).onclick = end;
-    });
-    this.onDrop(v, end);
+    };
+    const b = this.button(col, "bd-letter", "Select text", () => go(null));
+    this.picks.set(v, go);
+    this.onDrop(v, () => { end(); this.picks.delete(v); });
+  }
+  private picks = new Map<View, (first: number[] | null) => void>();
+  /** Words held with the pen get the same tools as in "Select text", in FineNotes' own bar. */
+  private wordTools(v: FileView, file: TFile) {
+    const s = (v as any).surface, p = this.plugin; if (typeof s?.textPressActions !== "function" || Object.prototype.hasOwnProperty.call(s, "textPressActions")) return;
+    const real = s.textPressActions;
+    s.textPressActions = (e: any) => {
+      const theirs: any[] = real.call(s, e); const pick = e?.text?.pick, text = String(pick?.text ?? "").trim();
+      try {
+        const box = s.boxForPage(e.pageId), rows: any[] = pick?.rects ?? [], go = this.picks.get(v); if (!text || !box || !rows.length || !go) return theirs;
+        const at = (x: number, y: number) => s.toClient({ x: box.x + x, y: box.y + y }), side = p.column.besideOf(v), one = text.split(/\s+/).length <= 3, name = p.store.name(file), src = "From [[" + file.path + "|" + name + "]]";
+        const mine = (id: string, icon: string, label: string, run: () => void) => ({ id: "bd-" + id, icon, label, group: "press", bar: true, menu: "none", run: () => { s.clearSelection(); run(); } });
+        const a = rows[0], z = rows[rows.length - 1];
+        const from = theirs.map((t) => (t.id === "translate" ? { ...t, showLabel: false } : t)), bar = from.filter((t) => t.bar && t.id !== "ask-ai"), rest = from.filter((t) => !t.bar);
+        return [
+          mine("select", "bd-letter", "Select text", () => { go([(a.x + 1) / box.width, (a.y + a.h / 2) / box.height, (z.x + z.w - 1) / box.width, (z.y + z.h / 2) / box.height]); }), ...bar,
+          mine("ask", "sparkles", "AI search", () => p.asker.show(text, name)),
+          mine("dictionary", "book", "Dictionary", () => void p.dictionary.show(one ? text : text.split(/\s+/)[0], name)),
+          ...(side ? [mine("side", "bd-notes-side", "Side note", () => { const r = side.pageBox(), c = at(z.x + z.w / 2, z.y + z.h / 2); void side.add("S", text, r ? [(c.x - r.x) / r.width, (c.y - r.y) / r.height] : null); })] : []),
+          ...(one ? [mine("word", "book-plus", "Save vocabulary", () => void p.dictionary.keepWord(text, name).catch((x) => new Notice((x as Error).message)))] : []),
+          mine("task", "list-checks", "Task", () => void p.store.task(text.split("\n")[0].slice(0, 120), null, p.store.homeOf(file), { from: file, body: src + "\n" }).then(() => new Notice("Added to Tasks, with a link back."))),
+          mine("web", "globe", "Google", () => p.search(text.slice(0, 200))), ...rest,
+        ];
+      } catch (x) { console.warn("Base Desk: tools for held words", x); return theirs; }
+    };
   }
   /** Layers of the page in front. FineNotes offers them on boards only, but keeps and draws them on every page. */
   private layers(v: FileView, at: HTMLElement) {
@@ -307,7 +349,7 @@ export class Column {
   /** Everything that is not needed at every moment. */
   private more(col: HTMLElement, v: FileView, file: TFile, own: () => Row[], find?: () => void) {
     const p = this.plugin, words = () => p.select.words();
-    const b: HTMLElement = this.rows(col, "circle-ellipsis", "More", () => {
+    const list = (): Row[] => {
       const w = words();
       return [
         ["search", "Find", find ?? (() => { p.app.workspace.setActiveLeaf(v.leaf, { focus: true }); (p.app as any).commands.executeCommandById("editor:open-search"); })],
@@ -318,8 +360,10 @@ export class Column {
         ...p.store.papersOf(p.store.bookOf(file) ?? file).slice(0, 6).map((x) => ["link", p.store.name(x), () => void p.openFile(x)] as Row),
         ["briefcase", "All tools", () => p.eachDesk((d) => d.toolBox())],
         ["file-cog", "This file", () => { const m = new Menu(), at = b.getBoundingClientRect(); fileOptions(p, m, v, file, v.leaf); m.showAtPosition({ x: at.right + 6, y: at.top }); }],
+        ["sliders-horizontal", "Choose tools", () => this.choose()],
       ] as Row[];
-    });
+    };
+    const b: HTMLElement = this.rows(col, "circle-ellipsis", "More", list); this.under.set(v, list); this.onDrop(v, () => this.under.delete(v));
   }
   /** AI, chat and web, at the foot of the column. */
   private low(col: HTMLElement, v: FileView, file: TFile, own: () => Row[] = () => [], stick?: () => void, tr?: () => void, talk?: () => void) {
@@ -416,11 +460,11 @@ export class Column {
       if (part) { const w = s.pageClientRect(n)?.width || s.pageClientRect(0)?.width; if (w) s.applyZoom((s.userZoom * box.width * part) / w, box.left + box.width / 2, box.top); }
       s.goToPage(n);
     };
-    if (book) this.rows(col, "a-large-small", "Reading display", () => [["", "Fit width", zoom(1)], ["", "Whole page", zoom(0)], ["", "150%", zoom(1.5)], ["", "200%", zoom(2)]]);
+    if (book) this.rows(col, "bd-fit", "Page size", () => [["", "Fit width", zoom(1)], ["", "Whole page", zoom(0)], ["", "150%", zoom(1.5)], ["", "200%", zoom(2)]]);
     this.mic(col, v);
     this.low(col, v, file, () => [["wand-sparkles", "Ask, with the pages I choose", press("ai")]], press("sticky"), () => p.translate.show(""), () => void p.openChat()); // on paper it is FineNotes' own sticky note
 
-    const look = () => { for (const [b, item] of tools) {
+    const look = () => { if (book) this.wordTools(v, file); for (const [b, item] of tools) {
       const t = theirs(item); if (!t) continue;
       const on = t.hasClass("is-active") || t.hasClass("is-on");
       if (b.hasClass("is-on") !== on) { b.toggleClass("is-on", on); b.setAttribute("aria-pressed", String(on)); }
@@ -525,7 +569,7 @@ export class Column {
     this.button(col, "panel-right-dashed", "Page margin", () => void this.writeOn(v, file, "pen", "right"));
     this.more(col, v, file, () => [...this.jobs(file), ...(byHand() ? [] : [["bd-nib", "Write by hand", go("pen")] as Row]), ...this.room4(v, ["Go to a page", goTo])], find);
     this.selecting(col, v);
-    this.rows(col, "a-large-small", "Reading display", () => [["", "Fit width", size("page-width")], ["", "Whole page", size("page-fit")], ["", "150%", size("1.5")], ["", "200%", size("2")], ["mouse-pointer-click", "Tap the edges to turn pages", () => p.app.saveLocalStorage("base-desk-edges", p.app.loadLocalStorage("base-desk-edges") ? null : "on"), !!p.app.loadLocalStorage("base-desk-edges")]]);
+    this.rows(col, "bd-fit", "Page size", () => [["", "Fit width", size("page-width")], ["", "Whole page", size("page-fit")], ["", "150%", size("1.5")], ["", "200%", size("2")], ["mouse-pointer-click", "Tap the edges to turn pages", () => p.app.saveLocalStorage("base-desk-edges", p.app.loadLocalStorage("base-desk-edges") ? null : "on"), !!p.app.loadLocalStorage("base-desk-edges")]]);
     this.edges(v);
     this.mic(col, v);
     this.low(col, v, file);

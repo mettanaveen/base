@@ -1,6 +1,7 @@
 import { Confirm } from "./modals";
 import type BaseDesk from "./main";
 import { Live } from "./live";
+import { Rescue } from "./rescue";
 import { App, Notice, TFile, setIcon, moment } from "obsidian";
 import { Store } from "./data";
 
@@ -50,22 +51,23 @@ export class Recorder {
     const chunks: Blob[] = [];
     const n = ++this.part;
     const note = this.file!;
-    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    rec.onstop = () => { this.saving = this.saving.then(() => this.save(note, chunks, rec.mimeType, n)); };
+    const copy = new Rescue(this.plugin, { ext: rec.mimeType.includes("webm") ? "webm" : "m4a", name: `part ${n}`, note: note.path });
+    rec.ondataavailable = (e) => { if (e.data.size) { chunks.push(e.data); copy.add(e.data); } };
+    rec.onstop = () => { this.saving = this.saving.then(() => this.save(note, chunks, rec.mimeType, n)).then((ok) => copy.done(ok)).catch((e) => console.error("Base Desk: rescue copy", e)); };
     rec.start(1000); this.live?.part(this.first + n);
     this.rec = rec; this.partStarted = this.seconds;
   }
 
-  private async save(note: TFile, chunks: Blob[], mime: string, n: number) {
-    if (!chunks.length) return;
+  private async save(note: TFile, chunks: Blob[], mime: string, n: number): Promise<boolean> {
+    if (!chunks.length) return true;
     try {
       const ext = mime.includes("mp4") ? "m4a" : "webm";
       const path = await this.store.free(this.store.root() + "/Recordings", `${moment().format("YYYY-MM-DD HHmmss")} part ${n}`, ext);
       const audio = await this.app.vault.createBinary(path, await new Blob(chunks, { type: mime }).arrayBuffer());
-      await this.store.insertUnder(note, "Recording", `![[${audio.path}]]`); this.made.push(audio);
+      await this.store.insertUnder(note, "Recording", `![[${audio.path}]]`); this.made.push(audio); return true;
     } catch (e) {
       console.error("Base Desk: recording not saved", e);
-      new Notice("Part of the recording could not be saved: " + (e as Error).message, 0);
+      new Notice("Part of the recording could not be saved here: " + (e as Error).message + " A copy is kept and comes back at the next start.", 0); return false;
     }
   }
 

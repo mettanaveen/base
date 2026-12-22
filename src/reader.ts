@@ -1,3 +1,4 @@
+import { Rescue } from "./rescue";
 import { VOICE } from "./recorder";
 import { Live } from "./live";
 import { FileView, Notice, TFile, moment, setIcon, Modal } from "obsidian";
@@ -144,12 +145,14 @@ export class VoiceBox {
     const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t)), chunks: Blob[] = [];
     const live = (this.live = new Live(this.p));
     const rec = (this.rec = new MediaRecorder(this.stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: VOICE })), made = this.made;
-    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const copy = new Rescue(this.p, { ext: rec.mimeType.includes("webm") ? "webm" : "m4a", name: "voice note" }); let safe = false;
+    rec.ondataavailable = (e) => { if (e.data.size) { chunks.push(e.data); copy.add(e.data); } };
     this.kept = new Promise((ok) => { rec.onstop = () => void (async () => {
       try {
-        if (chunks.length) { const s = this.p.store, path = await s.free(s.root() + "/Recordings", moment().format("YYYY-MM-DD HHmmss") + " voice note", rec.mimeType.includes("mp4") ? "m4a" : "webm"); const f: TFile = await this.p.app.vault.createBinary(path, await new Blob(chunks, { type: rec.mimeType }).arrayBuffer()); await made(f.path); if (this.el.isConnected && !this.rec) this.draw(); /* playable at once; the words follow */ const said = await live.end(); if (said.length) await this.words.set(f.path, Live.lines(said).replace(/^\[1\//gm, "[")); }
+        if (!chunks.length) safe = true;
+        if (chunks.length) { const s = this.p.store, path = await s.free(s.root() + "/Recordings", moment().format("YYYY-MM-DD HHmmss") + " voice note", rec.mimeType.includes("mp4") ? "m4a" : "webm"); const f: TFile = await this.p.app.vault.createBinary(path, await new Blob(chunks, { type: rec.mimeType }).arrayBuffer()); safe = true; await made(f.path); if (this.el.isConnected && !this.rec) this.draw(); /* playable at once; the words follow */ const said = await live.end(); if (said.length) await this.words.set(f.path, Live.lines(said).replace(/^\[1\//gm, "[")); }
       } catch (e) { new Notice("The voice note could not be saved: " + (e as Error).message, 0); }
-      ok();
+      await copy.done(safe).catch((e) => console.error("Base Desk: rescue copy", e)); ok();
     })(); });
     live.base = 1; live.begin(this.stream); rec.start(1000); this.n = 0; this.clock = window.setInterval(() => { this.n++; this.el.querySelector(".bd-voice-time")?.setText(this.time(this.n)); }, 1000); this.draw();
   }

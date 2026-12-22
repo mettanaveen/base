@@ -17,6 +17,7 @@ One key works on all your devices.
 
 3. Save the **Client ID** and **Client secret** in your password manager. Google shows the secret only once.
 4. **APIs & Services, Library:** search **Google Drive API** and press **Enable**.
+5. **[Audience](https://console.cloud.google.com/auth/audience):** press **Publish app**, so it says **In production**. If you skip this, Google signs every device out after 7 days.
 
 ## 2. The device that has your notes
 

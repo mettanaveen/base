@@ -7,7 +7,10 @@ import { drawIcons } from "./icons";
 import { moment, ItemView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf, normalizePath, setIcon , MarkdownView, debounce } from "obsidian";
 import { Store } from "./data";
 import { Recorder } from "./recorder";
-import { DeskView, VIEW } from "./view";
+import { DeskView, VIEW, chooseRail } from "./view";
+import { tips } from "./tips";
+import { Shared } from "./shared";
+import { rescue } from "./rescue";
 import { SetupSheet, SyncSheet } from "./sync";
 import { ENGINE_NAMES, EXCAL, Engines, FINE, GIT, GSYNC, TASKS } from "./engines";
 import { History } from "./history";
@@ -27,8 +30,8 @@ import { Sticky } from "./sticky";
 import { Keyboard } from "./keyboard";
 import { AcceptTasks, PickCommand, TaskSheet, Tool, Pick, Ask } from "./modals";
 
-interface Settings { root: string; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; hidden: string[]; seen: string[]; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
-const DEFAULTS: Settings = { root: "Base", quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, hidden: [], seen: [], margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false,
+interface Settings { root: string; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; hidden: string[]; toolsOff: string[]; toolsOn: string[]; navOff: string[]; seen: string[]; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
+const DEFAULTS: Settings = { root: "Base", quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, hidden: [], toolsOff: [], toolsOn: [], navOff: [], seen: [], margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false,
   tools: ["notebook", "board", "record", "import", "web", "ai"], dressed: false, ai: AI_DEFAULTS, cal: { apple: null, links: [] } };
 
 const AI_NOTE = (root: string) => `# How an AI writes here
@@ -55,11 +58,13 @@ by: "ai"
 - Never touch files ending in \`.notebook.md\` or \`.excalidraw.md\`. They hold handwriting and drawings.
 `;
 
+const AROUND = ["#ffffff", "#161616"];
 export default class BaseDesk extends Plugin {
   settings: Settings = DEFAULTS;
   engines!: Engines;
   store!: Store;
   recorder!: Recorder;
+  shared!: Shared;
   history!: History;
   previews!: Previews;
   ai!: AI;
@@ -89,7 +94,7 @@ export default class BaseDesk extends Plugin {
     this.store = new Store(this.app, () => this.settings.root);
     this.cal = new Calendars(this);
     this.history = new History(this.app, this.store, this.deviceId());
-    this.history.person = () => this.me;
+    this.history.person = () => this.me; this.shared = new Shared(this, this.deviceId());
     const path = (p?: string) => this.app.vault.getFileByPath(p ?? "");
     this.store.hid = (p) => this.settings.hidden.some((d) => p === d || p.startsWith(d + "/"));
     this.store.older = (f) => { const own = Object.entries(this.settings.older).find(([, t]) => t === f.path)?.[0]; return own ? path(own) : null; };
@@ -154,6 +159,14 @@ export default class BaseDesk extends Plugin {
       void this.aiNote();
       // Moving and renaming must never wait for a question about links. Set once; it can be changed back in Obsidian.
       const vault = this.app.vault as any; if (!this.app.loadLocalStorage("base-desk-links")) { this.app.saveLocalStorage("base-desk-links", "1"); if (!vault.getConfig?.("alwaysUpdateLinks")) vault.setConfig?.("alwaysUpdateLinks", true); }
+      this.registerEvent(this.app.workspace.on("css-change", () => void this.followLook().catch(() => {})));
+      tips(this);
+      // Bookmarks and hidden folders from the other devices.
+      const others = debounce(() => void this.shared.load(), 1500, true), heard = (f: { path: string }) => { if (this.shared.isOurs(f.path)) others(); };
+      window.setTimeout(() => void this.shared.load(), 5000); this.registerEvent(this.app.vault.on("create", heard)); this.registerEvent(this.app.vault.on("modify", heard)); this.register(() => this.shared.stop());
+      this.registerDomEvent(document, "visibilitychange", () => { if (!document.hidden) others(); });
+      for (const ms of [6000, 100000]) window.setTimeout(() => { if (!this.gone) void rescue(this).catch((e) => console.error("Base Desk: rescue", e)); }, ms);
+      this.registerEvent((this.app.workspace as any).on("base-desk:signed-out", () => { const n = new Notice("Google signed this device out, so nothing is synced. ", 0); n.messageEl.createEl("button", { cls: "bd-notice-button", text: "Put it right" }).onclick = () => { n.hide(); new SyncSheet(this).open(); }; }));
       window.setTimeout(() => void look(this), 20000); this.registerDomEvent(document, "visibilitychange", () => { if (!document.hidden) void look(this); });
       // Books that arrive by sync are tied to their notes at once, so no book stands on the shelf twice.
       let pairing = 0; const pair = (f: { path: string }) => { if (!/\.(pdf|notebook\.md)$/i.test(f.path) || this.store.kept(f.path)) return; window.clearTimeout(pairing); pairing = window.setTimeout(() => void this.pairOlder().catch((e) => console.error("Base Desk: books and notes", e)), 2000); };
@@ -207,6 +220,7 @@ export default class BaseDesk extends Plugin {
       if (this.settings.dress < 4) await this.dressColumn();
       // How the pen writes, its gestures and pressure are the person's own FineNotes settings. They are never changed here.
     } catch (e) { console.warn("Base Desk: FineNotes kept its own look", e); return; }
+    await this.followLook().catch((e) => console.warn("Base Desk: colour around the pages", e));
     await this.set({ dressed: true, dress: 5 });
   }
   async dressFine() {
@@ -218,12 +232,18 @@ export default class BaseDesk extends Plugin {
     for (const v of Object.values(f) as any[]) if (v?.coverColor === "navy") v.coverColor = "charcoal";
     await fine.saveSettings?.();
   }
+  /** The colour around the pages goes along with light and dark. A colour the person chose in FineNotes stays. */
+  private async followLook() {
+    const fine = this.engines.get(FINE), now = AROUND[document.body.hasClass("theme-dark") ? 1 : 0], f = fine?.settings;
+    if (!f || f.desk !== "custom" || f.deskColor === now || !AROUND.includes(f.deskColor)) return;
+    f.deskColor = now; await fine.applyPageAppearance?.(); await fine.saveSettings?.();
+  }
   /** The one column on the left, and white around the pages. Once only: what is changed later in FineNotes stays. */
   async dressColumn() {
     const fine = this.engines.get(FINE);
     if (!fine) return;
     fine.setBarDock?.("left");
-    fine.settings.desk = "custom"; fine.settings.deskColor = document.body.hasClass("theme-dark") ? "#161616" : "#ffffff";
+    fine.settings.desk = "custom"; fine.settings.deskColor = AROUND[document.body.hasClass("theme-dark") ? 1 : 0];
     await fine.applyPageAppearance?.();
     await fine.saveSettings?.();
   }
@@ -444,6 +464,7 @@ export default class BaseDesk extends Plugin {
   async set(change: Partial<Settings>, draw = true) {
     Object.assign(this.settings, change);
     await this.saveData(this.settings);
+    if (change.marks || change.margins || change.hidden) this.shared?.note();
     if (!draw) return;
     if (change.quiet) this.fold();
     this.look();
@@ -714,6 +735,7 @@ class DeskSettings extends PluginSettingTab {
     toggle("paper", "Paper look everywhere", "Black, white and gray in all of Obsidian, not only on the Desk.");
     toggle("grayPages", "Show pages in gray too", "Coloured ink, highlights and PDF pictures look gray on screen. The colours stay in the file. May make the pen slower.");
     toggle("bar", "Bar for selected words", "Ask, Translate, Look up, Copy, Highlight, Thought and Task, in notes and PDFs.");
+    new Setting(el).setName("Tools you see").setDesc("Hide what you do not use, or add more. Also on any page: More, Choose tools.").addButton((b) => b.setButtonText("Tools on a page").onClick(() => p.column.choose())).addButton((b) => b.setButtonText("Left bar").onClick(() => chooseRail(p)));
     toggle("tabs", "Show tabs", "A row of tabs above the page. Off, Home in the left bar or the arrow at the top left goes back to the Desk.");
     toggle("oneTab", "Use one tab for files", "Opening a file from the Desk reuses the same tab. Pinned tabs are left alone.");
     toggle("openOnStart", "Open the Desk on start", "");

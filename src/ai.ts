@@ -97,7 +97,7 @@ export class AI {
     }))] });
     const text = j?.choices?.[0]?.message?.content;
     if (typeof text !== "string" || !text) throw new Error(`${this.provider(id).name} sent an empty answer.`);
-    return text;
+    return text + (j.choices[0].finish_reason === "length" ? "\n\n*(The answer was cut off here. Ask it to go on.)*" : "");
   }
 
   /** Services take 25 MB at most, about 50 minutes. A longer recording goes in pieces of ten minutes, cut where it is quiet. */

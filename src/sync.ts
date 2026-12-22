@@ -31,7 +31,7 @@ export class SyncSheet extends Modal {
     say.setText("Comparing with Google Drive…");
     let c: { found: boolean; here: number; there: number; toSend: string[]; toGet: string[]; big: string[] };
     try { c = await g.compare(); }
-    catch (e) { if (!this.contentEl.contains(say)) return; const m = (e as Error).message; say.setText(/invalid_grant|Sign in again/.test(m) ? "Google asks you to sign in again." : navigator.onLine === false ? "This device has no internet." : "Google Drive did not answer."); more.createDiv({ cls: "bd-under", text: m }); button("Sync settings", false, () => { this.close(); this.p.openSettings(GSYNC); }); button("Try again", true, () => void this.draw()); return; }
+    catch (e) { if (!this.contentEl.contains(say)) return; const m = (e as Error).message; say.setText(/invalid_grant|Sign in again/.test(m) ? "Google asks you to sign in again." : navigator.onLine === false ? "This device has no internet." : "Google Drive did not answer."); more.createDiv({ cls: "bd-under", text: m }); if (/invalid_grant|Sign in again/.test(m)) { more.createEl("p", { text: "Every 7 days? Then your Google project is still a test. Open Google Cloud, Audience, and press Publish app. Sign in once more, and it stays." }); button("Google Cloud", false, () => void window.open("https://console.cloud.google.com/auth/audience")); } button("Sync settings", false, () => { this.close(); this.p.openSettings(GSYNC); }); button("Try again", true, () => void this.draw()); return; }
     if (!this.contentEl.contains(say)) return;
     const left = c.toSend.length + c.toGet.length, failed = [...new Set((g.lastReport?.notes?.errors ?? []) as string[])];
     say.setText(g.syncing ? `Syncing now. ${some(left)} to go.` : !c.found ? "The Drive folder of this device does not exist yet." : !left && !failed.length ? "Everything is in Drive and on this device." : left ? `${some(left)} still to sync.` : "Some files could not be synced.");
@@ -58,6 +58,7 @@ export class SyncSheet extends Modal {
 }
 
 const HEAD = "BASESETUP1.", PASS = "abcdefghjkmnpqrstuvwxyz23456789", KEEP = ["clientId", "clientSecret", "refreshToken", "redirectUri", "remoteFolder", "autoSyncMinutes", "syncOnStartup", "propagateDeletes", "excludes", "maxFileSizeMB", "bigFiles"];
+const LOOK = ["home", "tools", "toolsOff", "toolsOn", "navOff", "grayPages", "paper", "quiet", "bar", "foot"] as const;
 const text64 = (b: Uint8Array) => { let s = ""; for (const x of b) s += String.fromCharCode(x); return btoa(s); };
 const from64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const tidy = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -68,6 +69,7 @@ export async function giveSetup(p: BaseDesk): Promise<{ text: string; password: 
   if (g?.clientId && g.refreshToken) { out.gsync = Object.fromEntries(KEEP.filter((k) => g[k] !== undefined).map((k) => [k, g[k]])); what.push("Google Drive sync"); }
   for (const v of PROVIDERS) { const k = p.ai.key(v.id); if (k) out.keys[v.id] = k; }
   if (Object.keys(out.keys).length || p.settings.ai.server) what.push("AI keys and choices"); out.ai = p.settings.ai;
+  out.look = Object.fromEntries(LOOK.map((k) => [k, p.settings[k]]));
   if (p.settings.cal.apple || p.settings.cal.links.length) { out.cal = p.settings.cal; try { out.pass = p.app.secretStorage.getSecret(SECRET) ?? ""; } catch { /* no keychain */ } what.push("Calendars"); }
   if (!what.length) throw new Error("There is nothing set up on this device yet.");
   const bytes = crypto.getRandomValues(new Uint8Array(64)), raw = [...bytes].filter((x) => x < 248).slice(0, 12).map((x) => PASS[x % 31]).join(""), password = raw.replace(/(.{4})(?=.)/g, "$1-");
@@ -81,6 +83,7 @@ export async function takeSetup(p: BaseDesk, text: string, password: string): Pr
   for (const v of PROVIDERS) if (typeof x.keys?.[v.id] === "string") p.ai.setKey(v.id, x.keys[v.id]);
   if (Object.keys(x.keys ?? {}).length || x.ai?.server) done.push("AI keys");
   if (x.ai) await p.set({ ai: { ...p.settings.ai, ...x.ai } }, false);
+  if (x.look) await p.set(Object.fromEntries(LOOK.filter((k) => typeof x.look[k] === typeof p.settings[k] && Array.isArray(x.look[k]) === Array.isArray(p.settings[k])).map((k) => [k, x.look[k]])));
   if (x.cal) { if (x.pass) p.app.secretStorage.setSecret(SECRET, x.pass); await p.set({ cal: x.cal }, false); done.push("calendars"); void p.cal.pull(); }
   if (x.gsync?.refreshToken) {
     const fs = p.app.vault.adapter, dir = `${p.app.vault.configDir}/plugins/${GSYNC}`, file = `${dir}/data.json`; let g = p.engines.get(GSYNC); if (g?.syncing) throw new Error("Wait until the sync that is running is done, then try again.");

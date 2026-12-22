@@ -2918,7 +2918,8 @@ ${r.skipped.slice(0, 5).join("\n")}`, 15e3);
     } catch (e) {
       this.setStatus("GSync: error");
       console.error("[gsync]", e);
-      if (!quiet || this.toldOf !== e.message) new import_obsidian5.Notice(`GSync failed: ${e.message}`, 15e3);
+      if (/invalid_grant|Sign in again/.test(e.message)) { if (!quiet || this.toldOf !== e.message) this.app.workspace.trigger("base-desk:signed-out"); } // Base Desk: says it plainly, with a button
+      else if (!quiet || this.toldOf !== e.message) new import_obsidian5.Notice(`GSync failed: ${e.message}`, 15e3);
       this.toldOf = e.message;
     } finally {
       this.lastEnd = Date.now();
