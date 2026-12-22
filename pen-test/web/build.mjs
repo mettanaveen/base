@@ -17,7 +17,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
 ${read("styles.css", "utf8").replace(/\.workspace-leaf-content\.bp-leaf \.view-content\.bp \{[^}]*\}\n/, "").replace(/\.theme-dark [^}]*\}/, "")}
 .bp .bp-bar button.is-on,.bp .bp-menu button.is-on{background:var(--text-normal);color:var(--on)}
 </style></head><body>
-<header><h1>Pen test</h1>New: write on a PDF. Tap the three dots, then Write on a PDF. The PDF stays on this device.</header>
+<header><h1>Pen test</h1>Tap the three dots, then Pen feel, to compare 1, 2 and 3.</header>
 <main id="pen"></main>
 <script>${js.replace(/<\/script/g, "<\\/script")}</script>
 </body></html>
