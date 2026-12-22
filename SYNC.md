@@ -30,19 +30,25 @@ One key works on all your devices.
 
 1. In Obsidian make a new, empty vault. On iPhone leave **Store in iCloud** off. On Android choose **device storage**. On a computer do not put it inside a Google Drive folder.
 2. [Install Base Desk](README.md#install).
-3. Turn on GSync in the same way, with the **same key** and the **same Google account**.
-4. Set **Google Drive folder** to **exactly the same name**. GSync fills in the vault's own name, so check it.
-5. Tap **Sync now**. Your notes appear. The first time can take a while.
+3. **On the device that works:** **All tools, Set up another device, Make the setup text**. Copy the text and send it to yourself. Keep the password on the screen.
+4. **On the new device:** **All tools, Set up another device**. Paste the text, type the password, tap **Set up this device**.
+
+That is all: Google Drive, the right folder, your AI keys and calendars are set, and your notes start to come. The text is locked, but do not send the password together with it.
+
+By hand it also works: turn on GSync, use the **same key** and **Google account**, and set **Google Drive folder** to **exactly the same name**.
 
 If you also want the same plugins and settings everywhere, turn on the four switches under **Plugins and preferences** on every device, and sync again.
 
 ## Every day
 
-- Tap **Sync now** and wait before you change device. Phones and tablets cannot sync while Obsidian is closed.
+- It syncs when you open Obsidian, when you come back to it, a minute after your last change, and every 10 minutes. It cannot sync while Obsidian is closed.
+- In a hurry, tap **Sync now** and wait until it is done before you change device.
 - Do not write in one notebook on two devices at once.
 - Use only one sync for a vault: not iCloud, Obsidian Sync or a second GSync beside it.
 
 ## If something is wrong
+
+First try **All tools, Check sync**. It shows what is missing and why, and lets you choose the right Drive folder.
 
 | You see | Do this |
 |---|---|

@@ -8,6 +8,7 @@ import { moment, ItemView, Notice, Platform, Plugin, PluginSettingTab, Setting, 
 import { Store } from "./data";
 import { Recorder } from "./recorder";
 import { DeskView, VIEW } from "./view";
+import { SetupSheet, SyncSheet } from "./sync";
 import { ENGINE_NAMES, EXCAL, Engines, FINE, GIT, GSYNC, TASKS } from "./engines";
 import { History } from "./history";
 import { Previews } from "./previews";
@@ -15,7 +16,7 @@ import { AI, AISettings, AI_DEFAULTS, PROVIDERS } from "./ai";
 import { CHAT, ChatView, PickFile, PickText } from "./chat";
 import { Win } from "./window";
 import { BackupSheet, CompareSheet, StorageSheet, daily } from "./bring";
-import { UpdateSheet } from "./update";
+import { UpdateSheet, look, news } from "./update";
 import { RecordingsSheet } from "./recordings";
 import { Column } from "./column";
 import { Translate } from "./translate";
@@ -153,6 +154,7 @@ export default class BaseDesk extends Plugin {
       void this.aiNote();
       // Moving and renaming must never wait for a question about links. Set once; it can be changed back in Obsidian.
       const vault = this.app.vault as any; if (!this.app.loadLocalStorage("base-desk-links")) { this.app.saveLocalStorage("base-desk-links", "1"); if (!vault.getConfig?.("alwaysUpdateLinks")) vault.setConfig?.("alwaysUpdateLinks", true); }
+      window.setTimeout(() => void look(this), 20000); this.registerDomEvent(document, "visibilitychange", () => { if (!document.hidden) void look(this); });
       // Books that arrive by sync are tied to their notes at once, so no book stands on the shelf twice.
       let pairing = 0; const pair = (f: { path: string }) => { if (!/\.(pdf|notebook\.md)$/i.test(f.path) || this.store.kept(f.path)) return; window.clearTimeout(pairing); pairing = window.setTimeout(() => void this.pairOlder().catch((e) => console.error("Base Desk: books and notes", e)), 2000); };
       this.registerEvent(this.app.vault.on("create", pair)); this.registerEvent(this.app.vault.on("rename", pair)); this.register(() => window.clearTimeout(pairing));
@@ -355,7 +357,9 @@ export default class BaseDesk extends Plugin {
       ["create-new-task", "Task with all details", "circle-plus"], ["open-pomodoro-view", "Pomodoro", "timer"], ["open-pomodoro-stats", "Pomodoro log", "chart-no-axes-column"], ["start-time-tracking-with-selector", "Track time", "play"], ["stop-active-time-tracking", "Stop the timer", "square"], ["edit-time-entries", "Time entries", "clock"],
       ["rollover-overdue-scheduled-tasks", "Move overdue to today", "calendar-arrow-down"], ["export-all-tasks-ics", "All tasks to calendar file", "calendar-plus"]]) add(TASKS + ":" + c, n, i, "Tasks");
     if (this.engines.get(GSYNC)) for (const [c, n, i] of [["sync-now", "Sync now", "refresh-cw"], ["show-sync-progress", "Sync progress", "loader"], ["show-last-sync-report", "Last sync", "file-clock"]]) add(GSYNC + ":" + c, n, i, "Google Drive");
-    else out.push({ id: "gsync-on", name: "Set up Drive sync", icon: "refresh-cw", group: "Google Drive", run: () => this.openSettings() });
+    if (this.engines.get(GSYNC)) out.push({ id: "sync-check", name: "Check sync", icon: "list-checks", group: "Google Drive", run: () => new SyncSheet(this).open() });
+    out.push({ id: "device", name: "Set up another device", icon: "copy-plus", group: "Google Drive", run: () => new SetupSheet(this).open() });
+    if (!this.engines.get(GSYNC)) out.push({ id: "gsync-on", name: "Set up Drive sync", icon: "refresh-cw", group: "Google Drive", run: () => this.openSettings() });
     if (this.engines.get(GIT)) for (const [c, n, i] of [["push", "Commit and sync", "git-commit-horizontal"], ["pull", "Pull", "arrow-down-to-line"], ["commit-smart-specified-message", "Commit with a message", "message-square-text"], ["open-git-view", "Changed files", "git-compare"], ["open-history-view", "Git history", "history"], ["open-diff-view", "What changed here", "diff"],
       ["switch-branch", "Switch branch", "git-branch"], ["clone-repo", "Clone a repository", "copy-plus"], ["init-repo", "Start a repository", "folder-git-2"]]) add(GIT + ":" + c, n, i, "Git");
     else out.push({ id: "git-on", name: "Set up Git", icon: "git-branch", group: "Git", run: () => this.openSettings() });
@@ -670,6 +674,8 @@ class DeskSettings extends PluginSettingTab {
     };
     if (this.part === "Sync") {
     engine(GSYNC, "Keeps this vault the same on all your devices through your own Google Drive. Turn on only one sync for a vault. GSync, by dg0988 (MIT). ");
+    if (p.engines.get(GSYNC)) new Setting(el).setName("Check sync").setDesc("Shows what is still missing and why, and puts it right.").addButton((b) => b.setButtonText("Check").onClick(() => new SyncSheet(p).open()));
+    new Setting(el).setName("Set up another device").setDesc("Takes Google Drive, your AI keys and calendars to a new device in one go, so nothing is typed twice.").addButton((b) => b.setButtonText("Open").onClick(() => new SetupSheet(p).open()));
     engine(GIT, "Keeps every version in a repository of yours. On one computer only when Drive sync is on too. Obsidian Git, by Vinzent (MIT). ");
     new Setting(el).setName("Your name").setDesc("Only needed when you share this vault. It marks your changes in the history and which tasks are yours. Set on each device.")
       .addText((t) => { t.setValue(p.me); t.inputEl.onblur = () => p.setMe(t.getValue()); });
@@ -776,6 +782,7 @@ class DeskSettings extends PluginSettingTab {
     new Setting(el).setName("Obsidian's own settings").setDesc("Hotkeys, files and links, other plugins.").addButton((b) => b.setButtonText("Open").onClick(() => p.openSettings("file")));
     }
     if (this.part === "Parts") {
+    new Setting(el).setName("Tell me about new versions").setDesc("Looks on GitHub once a day. Nothing is installed until you tap Update.").addToggle((t) => t.setValue(news(p)).onChange((v) => void news(p, v)));
     engine(TASKS, "Repeats, reminders, agenda, time tracking and Pomodoro. TaskNotes, by Callum Alpass (MIT). ");
     for (const [id, name, by] of [[FINE, "Notebooks", "FineNotes, by Joost (GPL-3.0)"], [EXCAL, "Drawing", "Excalidraw for Obsidian, by Zsolt Viczian (AGPL-3.0)"]])
       new Setting(el).setName(name).setDesc(by + (p.engines.isOurs(id) ? ". Running from inside Base Desk." : p.engines.get(id) ? ". Running from your separately installed plugin." : ". Not running."))

@@ -705,3 +705,4 @@ body.bd-paper .excalidraw :is(.Island, .main-menu-trigger, .help-icon, .zoom-act
 .goodobsidian-layers .goodobsidian-layers-add { position: static; } .goodobsidian-layers .goodobsidian-layers-add .svg-icon { width: 22px; height: 22px; color: var(--bd-ink); }
 .goodobsidian-layers .goodobsidian-layers-head { display: flex; align-items: center; justify-content: space-between; text-align: left; padding: 0 4px 0 12px; }
 .goodobsidian-update-tip { display: none !important; } /* FineNotes is built in; it is updated with Base Desk */
+.bd-setup .bd-solid { margin: 10px 0; } .bd-setup .bd-form { align-items: stretch; } .bd-setup .bd-form textarea { flex: 1 0 100%; resize: vertical; } .bd-setup .bd-form input { flex: 1; } .bd-setup .bd-form .bd-solid { margin: 0; }

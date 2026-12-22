@@ -9,7 +9,8 @@ interface Link { url: string; name: string }
 export interface CalSettings { apple: Apple | null; links: Link[] }
 /** What stands on this device: which calendar it writes to, and what it wrote. */
 interface Sent { [uid: string]: { mark: string; path: string; id?: string; at: string } }
-const SECRET = "base-desk-apple-calendar", SENT = "base-desk-cal-sent-", WRITES = "base-desk-cal-writes", SEEN = "base-desk-cal-events";
+export const SECRET = "base-desk-apple-calendar";
+const SENT = "base-desk-cal-sent-", WRITES = "base-desk-cal-writes", SEEN = "base-desk-cal-events";
 const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/([;,])/g, "\\$1").replace(/\r?\n/g, "\\n");
 /** Long lines are folded at 73 bytes, as the format asks. */
 const fold = (l: string) => { const e = new TextEncoder(); let out = "", n = 0; for (const c of l) { const b = e.encode(c).length; if (n + b > 73) { out += "\r\n "; n = 1; } out += c; n += b; } return out; };

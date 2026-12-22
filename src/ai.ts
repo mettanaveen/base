@@ -1,4 +1,5 @@
 import { App, requestUrl } from "obsidian";
+import { wav } from "./live";
 
 export interface Provider { id: string; name: string; url: string; hears?: string }
 /** The user's own key, sent only to the provider they picked. Nothing falls back to another one. */
@@ -27,6 +28,7 @@ export interface Turn { who: "me" | "ai"; text: string; pieces?: Piece[] }
 
 const SHARED = new Set(["anthropic", "openai", "google", "openrouter", "groq", "custom"]);
 
+export const MOST = 24.5e6;
 export class AI {
   constructor(private app: App, private get: () => AISettings) {}
   /** FineNotes keeps its keys under these names in Obsidian's keychain, so one key does for both. */
@@ -98,11 +100,25 @@ export class AI {
     return text;
   }
 
+  /** Services take 25 MB at most, about 50 minutes. A longer recording goes in pieces of ten minutes, cut where it is quiet. */
+  private async hearLong(audio: ArrayBuffer, by: string): Promise<{ at: number; text: string }[]> {
+    const rate = 16000; let x: Float32Array;
+    try { x = (await new OfflineAudioContext(1, 1, rate).decodeAudioData(audio)).getChannelData(0); } catch { throw new Error("This long recording could not be opened on this device. Try it on a computer."); }
+    const out: { at: number; text: string }[] = [], step = rate / 2;
+    for (let from = 0; from < x.length; ) {
+      let to = Math.min(x.length, from + 600 * rate);
+      if (to < x.length) { let least = Infinity, best = to; for (let i = to - 20 * rate; i + step <= to; i += step) { let sum = 0; for (let k = i; k < i + step; k += 8) sum += x[k] * x[k]; if (sum < least) { least = sum; best = i + step / 2; } } to = best; }
+      const at = from / rate; for (const s of await this.hear(wav(x.subarray(from, to)), "part.wav", by)) out.push({ at: Math.floor(at + s.at), text: s.text });
+      from = to;
+    }
+    return out;
+  }
+
   hearing() { return this.provider(this.get().hear); }
   /** Speech to text, with the second each line starts at. */
   async hear(audio: ArrayBuffer, name: string, by = ""): Promise<{ at: number; text: string }[]> {
     const p = by ? this.provider(by) : this.hearing();
-    if (audio.byteLength > 24.5e6) throw new Error("That recording is over 25 MB, more than the service takes in one go.");
+    if (audio.byteLength > MOST) return this.hearLong(audio, p.id);
     const line = "----bd" + Math.random().toString(36).slice(2), enc = new TextEncoder();
     const ext = name.split(".").pop()!.toLowerCase();
     const type = ext === "webm" ? "audio/webm" : ext === "mp3" ? "audio/mpeg" : ext === "wav" ? "audio/wav" : "audio/mp4";

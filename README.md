@@ -81,19 +81,21 @@ curl -fsSL https://raw.githubusercontent.com/mettanaveen/base/main/install.sh | 
 
 ## Update
 
-In Base Desk: **All tools, Update Base Desk, From GitHub**. Then close and open Obsidian. Your notes and settings stay. (The install command also updates.)
+In Base Desk: **All tools, Update Base Desk, From GitHub**. Then close and open Obsidian. Your notes and settings stay. A message tells you when a new version is out.
+
+> "There is no download on GitHub yet" means version 0.2.9 or older. Once: get [base-desk.zip](https://github.com/mettanaveen/base/raw/main/download/base-desk.zip), then **From a file** in the same window. The install command also works.
 
 ## Same notes on all devices
 
 Base Desk can sync through your own Google Drive.
 
 - Make **one** Google key, once. Use it on all your devices.
-- Same key, same Google account, and **exactly the same Drive folder** everywhere.
-- Tap **Sync now** and wait before you change device.
+- On a new device, **All tools, Set up another device** copies the key, the folder and your AI keys. Nothing is typed twice.
+- It syncs by itself while Obsidian is open. In a hurry: **Sync now**, and wait before you change device.
 
 **[Set up syncing, step by step](SYNC.md)**
 
-> A device says "up to date" but is empty? Its **Google Drive folder** has a different name. Copy the name from the device that works. On Windows, the [sync check](SYNC.md#if-something-is-wrong) finds and fixes it for you.
+> A device says "up to date" but is empty? Its **Google Drive folder** has a different name. **All tools, Check sync** finds the right one and fixes it.
 
 ## Where is it?
 
@@ -105,6 +107,7 @@ Base Desk can sync through your own Google Drive.
 | All recordings | **All tools, Recordings** |
 | Record a meeting | **Start recording** on its page |
 | Calendar on Home | Sliders button on Home |
+| See what did not sync | **All tools, Check sync** |
 | Get something back | **Trash** in the left bar |
 | Free up space | **All tools, Storage and clean-up** |
 | AI key, languages, calendar | **Settings, Base Desk** |
@@ -113,7 +116,7 @@ Everything else is in the [manual](MANUAL.md).
 
 ## Good to know
 
-- Your notes are normal files in your own vault. Nothing is sent anywhere until you use AI, web, calendar or sync.
+- Your notes are normal files in your own vault. Nothing of yours is sent anywhere until you use AI, web, calendar or sync. Once a day it asks GitHub for the newest version number; you can turn that off in Settings, Parts.
 - Keys stay on the device where you typed them.
 - Back up your vault before you install. Android has been tested in simulation only.
 - Something wrong? [Tell me here](https://github.com/mettanaveen/base/issues).

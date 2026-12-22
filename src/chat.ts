@@ -143,7 +143,7 @@ export class ChatView extends ItemView {
         const src = k === "image" ? this.app.vault.getResourcePath(f) : k === "board" ? await this.plugin.previews.board(f) : await this.plugin.previews.notebook(f, this.plugin.pageOf(f), 1000);
         if (!src) throw new Error("Couldn't make a picture of that.");
         this.attach({ name: k === "notebook" ? `${name}, page ${this.plugin.pageOf(f)}` : name, image: await flat(src) }, ask);
-      } else this.attach({ name, text: (await this.app.vault.read(f)).slice(0, 120000) }, ask);
+      } else { const all = await this.app.vault.read(f); if (all.length > 120000) new Notice(`"${name}" is very long. The AI gets the first ${Math.round(12e6 / all.length)}% of it.`, 9000); this.attach({ name, text: all.slice(0, 120000) }, ask); }
     } catch (e) { new Notice((e as Error).message); }
   }
 

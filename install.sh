@@ -49,5 +49,12 @@ unzip -q -o "$T/b.zip" -d "$T" || stop "The download is damaged. Try again. Noth
 [ -f "$T/base-desk/main.js" ] || stop "The download is not complete. Try again. Nothing was changed."
 mkdir -p "$V/.obsidian/plugins"
 cp -R "$T/base-desk" "$V/.obsidian/plugins/"
+# An older copy in a folder with another name would keep running: bring it up to date as well
+for m in "$V"/.obsidian/plugins/*/manifest.json; do
+  d=${m%/manifest.json}
+  if [ -f "$m" ] && [ "${d##*/}" != base-desk ] && grep -q '"id": *"base-desk"' "$m"; then
+    cp "$T/base-desk/main.js" "$T/base-desk/styles.css" "$T/base-desk/manifest.json" "$d/"; say "Also updated the copy in ${d##*/}."
+  fi
+done
 say "Done. Base Desk $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$T/base-desk/manifest.json") is in: $V"
 say "Now close Obsidian fully, open it, and turn on Base Desk in Settings, Community plugins."

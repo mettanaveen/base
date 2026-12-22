@@ -2665,6 +2665,46 @@ var GSyncPlugin = class extends import_obsidian5.Plugin {
     (_a = this.progressNotice) == null ? void 0 : _a.hide();
     this.progressNotice = new import_obsidian5.Notice(this.activeProgress.text(), 0);
   }
+  /** Base Desk: what is here and what is in Drive, without changing or creating anything. */
+  async compare() {
+    const s = this.settings, rules = parseExcludes(s.excludes), dir = this.app.vault.configDir;
+    const others = s.pairs.map((p) => cleanPath(p.local)).filter(Boolean);
+    const counts = (p) => !isExcluded(p, rules, dir) && !others.some((o) => underPrefix(p, o));
+    const rootId = await this.findFolder(s.remoteFolder);
+    const here = new Map(this.app.vault.getFiles().filter((f) => counts(f.path)).map((f) => [f.path, f.stat.size]));
+    const there = new Map();
+    if (rootId) for (const [p, f] of (await this.drive.listTree(rootId, { skip: (p) => !counts(p) })).files) there.set(p, Number(f.size) || 0);
+    const max = s.maxFileSizeMB > 0 ? s.maxFileSizeMB * 1048576 : Infinity;
+    const toSend = [...here.keys()].filter((p) => !there.has(p)), toGet = [...there.keys()].filter((p) => !here.has(p));
+    return { found: !!rootId, here: here.size, there: there.size, toSend, toGet, big: [...toSend.filter((p) => here.get(p) > max), ...toGet.filter((p) => there.get(p) > max)] };
+  }
+  async childFolders(parent, name) {
+    const q2 = `'${q(parent)}' in parents and mimeType = '${FOLDER_MIME}' and trashed = false` + (name ? ` and name = '${q(name)}'` : "");
+    return (await this.drive.req(`${API2}/files?${new URLSearchParams({ q: q2, fields: "files(id,name)", pageSize: "200", spaces: "drive" })}`)).json.files;
+  }
+  async findFolder(path) {
+    const id = folderIdFromSpec(path);
+    if (id) return this.drive.folderById(id);
+    let at = "root";
+    for (const name of path.split("/").map((x) => x.trim()).filter(Boolean)) {
+      const f = (await this.childFolders(at, name))[0];
+      if (!f) return null;
+      at = f.id;
+    }
+    return at;
+  }
+  /** The folders that can hold a vault: those inside "Obsidian" in Drive. */
+  async vaultFolders() {
+    const now = await this.findFolder(this.settings.remoteFolder).catch(() => null), out = [];
+    for (const o of await this.childFolders("root", "Obsidian")) for (const f of await this.childFolders(o.id)) if (!f.name.startsWith(".")) out.push({ id: f.id, name: f.name, now: f.id === now });
+    return Promise.all(out.map(async (f) => ({ ...f, files: (await this.drive.listTree(f.id, { skip: (p) => p.startsWith(".") })).files.size })));
+  }
+  async useFolder(id) {
+    this.settings.remoteFolder = `id:${id}`;
+    this.state = {};
+    this.configState = {};
+    await this.saveAll();
+  }
   showLastReport() {
     new SyncReportModal(this.app, this.lastReport).open();
   }

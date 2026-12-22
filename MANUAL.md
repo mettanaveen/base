@@ -50,7 +50,7 @@ Every change on a project is noted: when, what and where. Open an entry to see t
 
 ## Updating
 
-**All tools, Update Base Desk** (also in Settings, Base Desk, Files). Choose **From GitHub**, or **From a file** and pick the zip. It goes straight into the plugin's folder, so nothing is unzipped among your notes. If something goes wrong, the old version is put back. It never updates by itself.
+A message appears when a new version is out (Settings, Base Desk, Parts turns that off). **All tools, Update Base Desk** (also in Settings, Base Desk, Files). Choose **From GitHub**, or **From a file** and pick the zip. It goes straight into the plugin's folder, so nothing is unzipped among your notes. If something goes wrong, the old version is put back. It never updates by itself.
 
 ## Recordings
 

@@ -15,6 +15,14 @@
   Invoke-WebRequest 'https://github.com/mettanaveen/base/raw/main/download/base-desk.zip' -OutFile $zip -UseBasicParsing
   Expand-Archive -LiteralPath $zip -DestinationPath $to -Force
   Remove-Item $zip
+  # An older copy in a folder with another name would keep running: bring it up to date as well
+  foreach ($d in @(Get-ChildItem -LiteralPath $to -Directory | Where-Object { $_.Name -ne 'base-desk' })) {
+    $m = Join-Path $d.FullName 'manifest.json'
+    if ((Test-Path -LiteralPath $m) -and ((Get-Content -LiteralPath $m -Raw) -match '"id":\s*"base-desk"')) {
+      foreach ($f in 'main.js', 'styles.css', 'manifest.json') { Copy-Item -LiteralPath (Join-Path $to "base-desk/$f") -Destination $d.FullName -Force }
+      Write-Host "Also updated the copy in $($d.Name)."
+    }
+  }
   Write-Host "Done. Base Desk is in: $($v.path)"
   Write-Host 'Now close Obsidian, open it, and turn on Base Desk in Settings, Community plugins.'
 }

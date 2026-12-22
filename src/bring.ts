@@ -215,7 +215,7 @@ export class CompareSheet extends Modal {
 
 // ---- encrypted backup ----
 const MAGIC = "BASEDESK1", enc = new TextEncoder(), LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-async function keyOf(code: string, salt: Uint8Array) {
+export async function keyOf(code: string, salt: Uint8Array) {
   const raw = await crypto.subtle.importKey("raw", enc.encode(code.toUpperCase().replace(/[^A-Z0-9]/g, "")), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations: 310000 }, raw, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }

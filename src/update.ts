@@ -6,9 +6,21 @@ const HOME = "mettanaveen/base", FROM = `https://raw.githubusercontent.com/${HOM
 type Parts = Record<(typeof NAMES)[number], ArrayBuffer>;
 const newer = (a: string, b: string) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 
+const DAY = "base-desk-looked", OFF = "base-desk-no-news";
+export const news = (p: BaseDesk, on?: boolean) => { if (on !== undefined) p.app.saveLocalStorage(OFF, on ? null : "1"); return !p.app.loadLocalStorage(OFF); };
+/** Once a day: is there a newer version? Only the version number is fetched, and nothing is installed by itself. */
+export async function look(p: BaseDesk) {
+  const day = new Date().toDateString(); if (!news(p) || navigator.onLine === false || p.app.loadLocalStorage(DAY) === day) return;
+  try {
+    const r = await requestUrl({ url: `${FROM}/manifest.json?t=${Date.now()}`, throw: false }); if (r.status !== 200) return;
+    p.app.saveLocalStorage(DAY, day); const v = String(JSON.parse(r.text).version ?? ""); if (!/^\d+\.\d+\.\d+$/.test(v) || !newer(v, p.manifest.version)) return;
+    const n = new Notice(`Base Desk ${v} is ready. `, 0); n.messageEl.createEl("button", { cls: "bd-notice-button", text: "Update" }).onclick = () => { n.hide(); new UpdateSheet(p, true).open(); };
+  } catch { /* no connection: tomorrow again */ }
+}
+
 /** Puts a new version straight into the plugin's own folder. No unzipped folder among the notes, no other app. */
 export class UpdateSheet extends Modal {
-  constructor(private p: BaseDesk) { super(p.app); }
+  constructor(private p: BaseDesk, private go = false) { super(p.app); }
   onOpen() {
     this.modalEl.addClass("bd-modal"); this.titleEl.setText("Update Base Desk"); const el = this.contentEl;
     el.createEl("p", { text: `This device has ${this.p.manifest.version}. Your notes and settings stay as they are.` });
@@ -23,8 +35,10 @@ export class UpdateSheet extends Modal {
       const i = createEl("input", { type: "file", attr: { multiple: "true" } });
       i.onchange = () => void run(() => this.fromFiles([...(i.files ?? [])]))(); i.click();
     };
-    foot.createEl("button", { cls: "bd-solid", text: "From GitHub" }).onclick = () => void run(() => this.fromWeb((t) => say.setText(t)))();
+    const web = run(() => this.fromWeb((t) => say.setText(t)));
+    foot.createEl("button", { cls: "bd-solid", text: "From GitHub" }).onclick = () => void web();
     el.createDiv({ cls: "bd-under", text: `From a file: choose the zip, or main.js, styles.css and manifest.json together. From GitHub: github.com/${HOME}.` });
+    if (this.go) void web();
   }
   onClose() { this.contentEl.empty(); }
 
