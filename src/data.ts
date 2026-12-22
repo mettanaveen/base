@@ -76,6 +76,8 @@ export class Store {
   /** The notebook that holds the writing on a PDF, and back. Set by the plugin. */
   twinOf: (pdf: TFile) => TFile | null = () => null;
   bookOf: (f: TFile) => TFile | null = () => null;
+  /** The PDF of a notebook that is older than Base Desk; it is shown only with that PDF. */
+  older: (f: TFile) => TFile | null = () => null;
   /** A notebook lives in a folder of its own. */
   ownDir(f: TFile) { const d = f.parent; return d && !d.isRoot() && /\.(notebook|page|ink)\.md$/i.test(f.name) && d.name === f.name.replace(/\.(notebook|page|ink)\.md$/i, "") ? d : null; }
   /** A side page that belongs to another page: shown with it, not on its own. */
@@ -102,6 +104,7 @@ export class Store {
     if (/^(png|jpe?g|webp|gif|heic|svg)$/.test(file.extension)) return "image";
     if (file.extension === "canvas" || file.extension === "excalidraw" || p.endsWith(".excalidraw.md")) return "board";
     if (file.extension !== "md") return null;
+    if (p.endsWith(".notebook.md") && this.older(file)) return null;
     if (p.endsWith(".notebook.md") || p.endsWith(".page.md") || p.endsWith(".ink.md")) return "notebook";
     const cache = this.app.metadataCache.getFileCache(file);
     const fm = cache?.frontmatter;

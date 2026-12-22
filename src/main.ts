@@ -24,8 +24,8 @@ import { Sticky } from "./sticky";
 import { Keyboard } from "./keyboard";
 import { AcceptTasks, PickCommand, TaskSheet, Tool, Pick, Ask } from "./modals";
 
-interface Settings { root: string; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
-const DEFAULTS: Settings = { root: "Base", quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false,
+interface Settings { root: string; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
+const DEFAULTS: Settings = { root: "Base", quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false,
   tools: ["notebook", "board", "record", "import", "web", "ai"], dressed: false, ai: AI_DEFAULTS, cal: { apple: null, links: [] } };
 
 const AI_NOTE = (root: string) => `# How an AI writes here
@@ -88,10 +88,12 @@ export default class BaseDesk extends Plugin {
     this.history = new History(this.app, this.store, this.deviceId());
     this.history.person = () => this.me;
     const path = (p?: string) => this.app.vault.getFileByPath(p ?? "");
-    this.store.twinOf = (pdf) => path(this.settings.inked[pdf.path]) ?? this.app.vault.getMarkdownFiles().find((f) => f.path.startsWith(this.store.keptDir() + "/") && /\.notebook\.md$/.test(f.path) && this.store.bookOf(f)?.path === pdf.path) ?? null;
+    this.store.older = (f) => { const own = Object.entries(this.settings.older).find(([, t]) => t === f.path)?.[0]; return own ? path(own) : null; };
+    this.store.twinOf = (pdf) => path(this.settings.inked[pdf.path]) ?? path(this.settings.older[pdf.path]) ?? this.app.vault.getMarkdownFiles().find((f) => f.path.startsWith(this.store.keptDir() + "/") && /\.notebook\.md$/.test(f.path) && this.store.bookOf(f)?.path === pdf.path) ?? null;
     this.store.bookOf = (f) => {
       if (f.extension !== "md" || !/\.notebook\.md$/.test(f.path)) return null;
       const own = Object.entries(this.settings.inked).find(([, t]) => t === f.path)?.[0]; if (own && path(own)) return path(own);
+      const old = this.store.older(f); if (old) return old;
       const l = /\[\[([^\]|#]+)/.exec(String(this.store.fm(f).book ?? ""))?.[1]; return l ? this.app.metadataCache.getFirstLinkpathDest(l, f.path) : null;
     };
     this.dictionary = new Dictionary(this.app, this);
@@ -147,7 +149,7 @@ export default class BaseDesk extends Plugin {
       void this.aiNote();
       // Moving and renaming must never wait for a question about links. Set once; it can be changed back in Obsidian.
       const vault = this.app.vault as any; if (!this.app.loadLocalStorage("base-desk-links")) { this.app.saveLocalStorage("base-desk-links", "1"); if (!vault.getConfig?.("alwaysUpdateLinks")) vault.setConfig?.("alwaysUpdateLinks", true); }
-      window.setTimeout(() => void this.tuckIn().catch((e) => console.error("Base Desk: writing on PDFs", e)), 4000);
+      window.setTimeout(() => void this.tuckIn().then(() => this.pairOlder()).catch((e) => console.error("Base Desk: writing on PDFs", e)), 4000);
     });
     this.register(() => {
       document.body.removeClasses([...document.body.classList].filter((c) => c.startsWith("bd-")));
@@ -527,10 +529,10 @@ export default class BaseDesk extends Plugin {
     await put();
     // Obsidian shortens links a moment later. Two books can have the same name, so the whole path is put back.
     if (mine.length) window.setTimeout(() => void put().catch((e) => console.error("Base Desk: link to the book", e)), 1500);
-    const { marks, inked, margins } = this.settings;
-    if (!margins.includes(from) && !marks[from] && !inked[from] && !Object.values(inked).includes(from)) return;
+    const { marks, inked, older, margins } = this.settings;
+    if (!margins.includes(from) && !marks[from] && !inked[from] && !older[from] && ![...Object.values(inked), ...Object.values(older)].includes(from)) return;
     const go = <T,>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k === from ? to : k, v === from ? to : v])) as Record<string, T>;
-    await this.set({ margins: margins.map((x) => x === from ? to : x), marks: go(marks), inked: go(inked as any) as Record<string, string> }, false);
+    await this.set({ margins: margins.map((x) => x === from ? to : x), marks: go(marks), inked: go(inked as any) as Record<string, string>, older: go(older as any) as Record<string, string> }, false);
   }
 
   rootLeaves(): WorkspaceLeaf[] {
@@ -542,6 +544,20 @@ export default class BaseDesk extends Plugin {
   private pathOf(l: WorkspaceLeaf) { return l.getViewState().state?.file as string | undefined; }
 
   /** Writing on PDFs from before moves out of sight, next to nothing changes for the PDF. */
+  /** Notebooks that FineNotes made from a PDF before Base Desk was here. They stay where they are and are shown with their PDF. */
+  async pairOlder() {
+    const files = this.app.vault.getFiles(), low = (s: string) => s.toLowerCase(), pdfs = files.filter((f) => f.extension === "pdf"), found: Record<string, string> = {};
+    for (const [a, b] of Object.entries(this.settings.older)) if (this.app.vault.getFileByPath(a) && this.app.vault.getFileByPath(b)) found[a] = b;
+    const names = new Set(pdfs.map((f) => low(f.basename)));
+    const old = files.filter((f) => /\.notebook\.md$/i.test(f.name) && !this.store.kept(f.path) && names.has(low(f.name.replace(/\.notebook\.md$/i, "")))).sort((a, b) => b.stat.mtime - a.stat.mtime);
+    for (const f of old) {
+      if (this.store.bookOf(f)) continue;
+      const from = await pdfOf(await this.app.vault.cachedRead(f)); if (!from) continue;
+      const same = pdfs.filter((x) => low(x.name) === low(from.split("/").pop()!)), pdf = this.app.vault.getFileByPath(from) ?? (same.length === 1 ? same[0] : null); // the PDF may have changed folder since
+      if (pdf && low(pdf.basename) === low(f.name.replace(/\.notebook\.md$/i, "")) && !found[pdf.path] && !this.store.twinOf(pdf)) found[pdf.path] = f.path;
+    }
+    if (JSON.stringify(found) !== JSON.stringify(this.settings.older)) await this.set({ older: found });
+  }
   private async tuckIn() {
     for (const [pdf, to] of Object.entries(this.settings.inked)) {
       const f = this.app.vault.getFileByPath(to); if (!f || !this.app.vault.getFileByPath(pdf)) continue;
@@ -726,4 +742,15 @@ class DeskSettings extends PluginSettingTab {
     new Setting(el).setName("Match the notebook's bars to the Desk").setDesc("Line style, with the tools down the left side.").addButton((b) => b.setButtonText("Match").onClick(() => void p.dressFine().then(() => new Notice("Done."))));
     }
   }
+}
+
+/** The one PDF that a notebook's pages are printed on, if there is exactly one. */
+async function pdfOf(text: string): Promise<string | null> {
+  const packed = /%%[^%]*?v2[^:%]*:([A-Za-z0-9+/=\s]+)%%/.exec(text)?.[1]; if (!packed) return null;
+  try {
+    const raw = Uint8Array.from(atob(packed.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+    const json = JSON.parse(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw" as CompressionFormat))).text()), seen = new Set<string>();
+    const walk = (x: any) => { if (!x || typeof x !== "object") return; if (x.kind === "pdf" && typeof x.path === "string") seen.add(x.path); for (const v of Object.values(x)) walk(v); }; walk(json);
+    return seen.size === 1 ? [...seen][0] : null;
+  } catch { return null; }
 }
