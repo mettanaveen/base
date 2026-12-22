@@ -20,7 +20,7 @@ export async function loadPdfJs() {
   return w.pdfjsLib;
 }
 export class TextFileView {
-  contentEl = document.getElementById("pen")!; file = {}; app = { vault: { getFileByPath: (p: string) => (books.has(p) ? { path: p } : null), readBinary: async (f: { path: string }) => books.get(f.path)!.slice(0) }, plugins: { manifests: { "base-pen-test": { version: "0.4.1, web page" } } } }; scope = null; private _later = 0; private _key = KEY;
+  contentEl = document.getElementById("pen")!; file = {}; app = { vault: { getFileByPath: (p: string) => (books.has(p) ? { path: p } : null), readBinary: async (f: { path: string }) => books.get(f.path)!.slice(0) }, plugins: { manifests: { "base-pen-test": { version: "0.5.0, web page" } } } }; scope = null; private _later = 0; private _key = KEY;
   constructor(..._a: any[]) {}
   registerDomEvent(e: EventTarget, t: string, f: any, o?: any) { e.addEventListener(t, f, o); } register() {}
   requestSave() { clearTimeout(this._later); this._later = window.setTimeout(() => void this.save(), 2000); }

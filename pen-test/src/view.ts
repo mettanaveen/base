@@ -1,6 +1,7 @@
 import { Notice, Platform, TextFileView, setIcon } from "obsidian";
 import { type Box, GAP, H, INK, type Layer, type Page, type Paper, type Stroke, W, YELLOW, around, band, count, cut, empty, even, expect, fresh, inside, pen, pieces, put, read, shape, sheet, shift, tail, touches, whole, write } from "./ink";
 import { Back } from "./pdf";
+import { item } from "./items";
 
 export const VIEW = "base-pen-test";
 /** What the pages held before and after. The strokes themselves never change, so this costs next to nothing. */
@@ -39,18 +40,18 @@ export class PenView extends TextFileView {
   getViewData() { return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper, pdf: this.pdf }); }
   setViewData(data: string, clear: boolean) {
     this.end(false); this.unselect(); window.clearTimeout(this.saveLater); this.since = 0;
-    try { const d = read(data); this.pages = d.pages; this.layers = d.layers; this.paper = d.paper; this.broken = null; this.tops = []; void this.under(d.pdf); if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
+    try { const d = read(data); this.pages = d.pages; this.layers = d.layers; this.paper = d.paper; this.broken = null; this.tops = []; this.drop2(); void this.under(d.pdf); if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
     catch (e) { this.broken = data; this.pages = [{ strokes: [] }]; new Notice(`This page could not be read (${(e as Error).message}). It is left as it is.`, 0); }
     this.done = []; this.undone = []; this.owed = []; this.cache.clear(); if (clear) this.placed = false; this.measure(); this.state();
   }
-  clear() { Object.assign(this, empty()); this.tops = []; void this.under(undefined); this.layer = 0; this.broken = null; this.done = []; this.undone = []; this.owed = []; this.cache.clear(); }
+  clear() { Object.assign(this, empty()); this.tops = []; this.drop2(); void this.under(undefined); this.layer = 0; this.broken = null; this.done = []; this.undone = []; this.owed = []; this.cache.clear(); }
   /** Puts a PDF under the pages. Without it the ink stays, on white paper. */
   private async under(path: string | undefined) {
     if (path === this.pdf && (this.back_ || !path)) return; this.pdf = path; this.back_?.close(); this.back_ = null; if (!path) return;
     try {
       const doc = await Back.open(this.app, path); if (this.pdf !== path) { void doc.destroy?.(); return; }
       if (!this.pages.some((g) => g.pdf)) { const had = this.pages, made = await Back.pages(doc); if (this.pdf !== path) return; this.pages = [...made, ...had.filter((g) => g.strokes.length)]; this.tops = []; this.cache.clear(); this.placed = false; this.changed(); }
-      this.back_ = new Back(doc, () => this.id !== null, (n) => { this.pages.forEach((g, i) => { if (g.pdf === n) this.redo(i, [0, 0, W, this.tall(i)]); }); if (this.id === null && performance.now() - this.lastPen > 300) this.paint(true); else { this.late = true; this.rested(); } }); this.measure();
+      this.back_ = this.backFor(doc); this.measure();
     } catch (e) { new Notice(`${(e as Error).message}. What you wrote is still here.`, 9000); }
   }
   private late = false;
@@ -87,7 +88,7 @@ export class PenView extends TextFileView {
     const o = new ResizeObserver(() => this.measure()); o.observe(this.box); this.register(() => o.disconnect());
     this.measure(); this.state();
   }
-  async onClose() { this.end(false); this.unselect(); window.clearTimeout(this.saveLater); window.clearTimeout(this.chores); this.owed = []; window.cancelAnimationFrame(this.frame); window.cancelAnimationFrame(this.glide); window.clearTimeout(this.settle); this.cache.clear(); this.back_?.close(); this.back_ = null; this.pdf = undefined; }
+  async onClose() { this.end(false); this.unselect(); window.clearTimeout(this.saveLater); window.clearTimeout(this.chores); this.owed = []; window.cancelAnimationFrame(this.frame); window.cancelAnimationFrame(this.glide); window.clearTimeout(this.settle); this.cache.clear(); this.back_?.close(); this.back_ = null; this.pdf = undefined; this.drop2(); }
   onResize() { this.measure(); }
   private state() {
     const b = this.buttons; if (!b.pen) return; const mark = (k: string, on: boolean) => { b[k].toggleClass("is-on", on); b[k].setAttribute("aria-pressed", String(on)); };
@@ -133,9 +134,26 @@ export class PenView extends TextFileView {
   }
   /** Strokes of the layers you see, lowest first, inside r. */
   private draw(c: CanvasRenderingContext2D, n: number, r: number[], fine = false) {
-    const g = this.pages[n]; sheet(c, g.pdf ? "blank" : this.paper, r, this.tall(n)); if (g.pdf) this.back_?.paint(c, g.pdf, this.tall(n), fine); pen(c); const all = g.strokes;
-    for (const l of this.layers) if (!l.off) for (const s of all) if ((s.l ?? 0) === l.id && !this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(c, s);
+    const g = this.pages[n]; sheet(c, g.paper ?? (g.pdf ? "blank" : this.paper), r, this.tall(n), g.bg); if (g.pdf) { const f = this.frameOf(n); if (g.frame) { c.fillStyle = "#fff"; c.fillRect(f[0], f[1], f[2], f[3]); } this.backOf(g)?.paint(c, g.pdf, f, fine); }
+    const all = g.strokes, low = this.layers[0]?.id, things = (up: boolean) => { for (const i of g.items ?? []) if (!!i.up === up) item(c, i, this.photo); pen(c); }; things(false); if (this.layers[0]?.off) things(true);
+    for (const l of this.layers) { if (!l.off) for (const s of all) if ((s.l ?? 0) === l.id && !this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(c, s); if (l.id === low && !l.off) things(true); }
   }
+  private frameOf(n: number) { return this.pages[n].frame ?? [0, 0, W, this.tall(n)]; }
+  /** Pictures on pages, loaded when first needed. */
+  private photos = new Map<string, HTMLImageElement | null>();
+  private photo = (path: string): HTMLImageElement | null => {
+    const had = this.photos.get(path); if (had !== undefined) return had?.complete && had.naturalWidth ? had : null; const f = this.app.vault.getFileByPath(path); if (!f) { this.photos.set(path, null); return null; }
+    const i = createEl("img"); this.photos.set(path, i); i.onload = () => { this.pages.forEach((g, n) => { if (g.items?.some((x) => x.t === "pic" && x.path === path)) this.redo(n, [0, 0, W, this.tall(n)]); }); this.calm(); }; i.src = this.app.vault.getResourcePath(f); return null;
+  };
+  private calm() { if (this.id === null && performance.now() - this.lastPen > 300) this.paint(true); else { this.late = true; this.rested(); } }
+  /** The PDF of a page. A notebook can use several. */
+  private more = new Map<string, Back | null>();
+  private backOf(g: Page): Back | null {
+    if (!g.from) return this.back_; const had = this.more.get(g.from); if (had !== undefined) return had; const path = g.from; this.more.set(path, null);
+    void Back.open(this.app, path).then((doc) => { if (!this.more.has(path)) { void doc.destroy?.(); return; } this.more.set(path, this.backFor(doc, path)); this.paint(true); }, (e: Error) => { new Notice(`${e.message}. What you wrote is still here.`, 9000); }); return null;
+  }
+  private backFor(doc: unknown, from?: string) { return new Back(doc, () => this.id !== null, (n) => { this.pages.forEach((g, i) => { if (g.pdf === n && g.from === from) this.redo(i, [0, 0, W, this.tall(i)]); }); this.calm(); }); }
+  private drop2() { for (const b of this.more.values()) b?.close(); this.more.clear(); this.photos.clear(); }
 
   // ---- what is where ----
   private measure() {
@@ -190,11 +208,16 @@ export class PenView extends TextFileView {
   }
   /** What the PDF has to draw: pages on the screen, the part you zoomed into, then the next page. */
   private order(a: number, e: number) {
-    const b = this.back_; if (!b) return; const jobs: { n: number; scale: number; part: [number, number, number, number] | null }[] = [], keep = new Set<number>(), k = this.z * this.dpr;
-    for (let n = a; n <= e; n++) { const g = this.pages[n]; if (!g.pdf) continue; keep.add(g.pdf); jobs.push({ n: g.pdf, scale: this.want(n), part: null }); }
-    const m = this.pageAt((this.vh / 2 - this.y) / this.z), g = this.pages[m]; // sharp for the page in the middle
-    if (g.pdf && k > this.want(m) + 0.001) { const on = (v: number) => Math.round(v * k) / k, t = -this.y / this.z - this.topOf(m), r: [number, number, number, number] = [on(Math.max(0, -this.x / this.z)), on(Math.max(0, t)), on(Math.min(W, (this.vw - this.x) / this.z)), on(Math.min(this.tall(m), t + this.vh / this.z))]; if (r[2] > r[0] && r[3] > r[1]) jobs.push({ n: g.pdf, scale: k, part: r }); }
-    const next = this.pages[e + 1]; if (next?.pdf) { keep.add(next.pdf); jobs.push({ n: next.pdf, scale: this.want(e + 1), part: null }); } b.need(jobs, keep);
+    const k = this.z * this.dpr, all = new Map<Back, { jobs: { n: number; scale: number; part: [number, number, number, number] | null }[]; keep: Set<number> }>(), of = (g: Page) => { const b = this.backOf(g); if (!b) return null; let o = all.get(b); if (!o) all.set(b, (o = { jobs: [], keep: new Set() })); return o; };
+    if (!this.back_ && !this.more.size && !this.pages[a]?.from) return; if (this.back_) all.set(this.back_, { jobs: [], keep: new Set() }); for (const b of this.more.values()) if (b) all.set(b, { jobs: [], keep: new Set() });
+    const add = (n: number) => { const g = this.pages[n]; if (!g?.pdf) return; const o = of(g); if (!o) return; o.keep.add(g.pdf); o.jobs.push({ n: g.pdf, scale: this.want(n) * (this.frameOf(n)[2] / W), part: null }); };
+    for (let n = a; n <= e; n++) add(n);
+    const m = this.pageAt((this.vh / 2 - this.y) / this.z), g = this.pages[m], b = g.pdf ? this.backOf(g) : null; // sharp for the page in the middle
+    if (b && g.pdf && k > this.want(m) + 0.001) {
+      const [px, py, s, h] = b.place(g.pdf, this.frameOf(m)), q = k * s, on = (v: number) => Math.round(v * q) / q, t = -this.y / this.z - this.topOf(m), l = -this.x / this.z;
+      const r: [number, number, number, number] = [on(Math.max(0, (l - px) / s)), on(Math.max(0, (t - py) / s)), on(Math.min(W, (l + this.vw / this.z - px) / s)), on(Math.min(h, (t + this.vh / this.z - py) / s))]; if (r[2] > r[0] && r[3] > r[1]) of(g)!.jobs.push({ n: g.pdf, scale: q, part: r });
+    }
+    add(e + 1); for (const [x, o] of all) x.need(o.jobs, o.keep);
   }
   private get around() { return getComputedStyle(document.body).getPropertyValue("color-scheme") === "dark" || document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9"; }
   private aim(c: CanvasRenderingContext2D, n: number) { const k = this.z * this.dpr; c.setTransform(k, 0, 0, k, this.x * this.dpr, (this.y + this.topOf(n) * this.z) * this.dpr); }

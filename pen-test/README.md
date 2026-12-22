@@ -14,3 +14,5 @@ To remove it: Settings, Community plugins, Base Pen test, Uninstall. Then delete
 
 The icons in `web` are from Lucide (ISC licence, https://lucide.dev/license).
 `web/pdf.min.js` and `web/pdf.worker.min.js` are PDF.js by Mozilla (Apache 2.0, https://github.com/mozilla/pdf.js), used only by the web page; in Obsidian its own PDF reader is used.
+
+**Old notebooks:** the command "Open a FineNotes notebook" makes a new file beside it with the ink, shapes, typed text, pictures, sticky notes and PDF pages. The old notebook is only read. Written from the published description of the format; no FineNotes code is used. Tables, graphs and checklists are not shown yet; you are told when a notebook has them.

@@ -1,8 +1,11 @@
+import type { Item } from "./items";
 /** One stroke: x, y and pressure (0 to 1) after each other, in page units. */
-export interface Look { /** 1: highlighter */ k?: 1; /** colour */ c?: string; /** layer */ l?: number }
+export interface Look { /** 1: highlighter */ k?: 1; /** colour */ c?: string; /** layer */ l?: number; /** dashes 1, dots 2 */ d?: 1 | 2; /** fill of a closed shape */ f?: string }
 export interface Stroke extends Look { w: number; p: number[]; box: [number, number, number, number]; text?: string }
 /** h: height in page units, H when left out. pdf: which page of the PDF lies under it, from 1. */
-export interface Page { strokes: Stroke[]; h?: number; pdf?: number }
+export interface Page extends More { strokes: Stroke[]; h?: number; pdf?: number }
+/** Only where a page differs. from: another PDF than the main one. frame: where the PDF lies, the rest is margin. */
+export interface More { from?: string; frame?: [number, number, number, number]; paper?: Paper; bg?: string; items?: Item[]; name?: string; star?: 1 }
 export interface Layer { id: number; name: string; off?: 1 }
 export type Paper = "blank" | "lined" | "squared" | "dotted";
 export interface Doc { pages: Page[]; layers: Layer[]; paper: Paper; /** the PDF's path */ pdf?: string }
@@ -25,10 +28,11 @@ export function put(s: Stroke, x: number, y: number, force: number, least: numbe
   if (x - r < b[0]) b[0] = x - r; if (y - r < b[1]) b[1] = y - r; if (x + r > b[2]) b[2] = x + r; if (y + r > b[3]) b[3] = y + r;
   return true;
 }
-export const fresh = (w: number, o: Look = {}): Stroke => ({ ...(o.k ? { k: 1 as const } : {}), ...(o.c ? { c: o.c } : {}), ...(o.l ? { l: o.l } : {}), w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
+export const fresh = (w: number, o: Look = {}): Stroke => ({ ...(o.k ? { k: 1 as const } : {}), ...(o.c ? { c: o.c } : {}), ...(o.l ? { l: o.l } : {}), ...(o.d ? { d: o.d } : {}), w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
 
 /** Draws the pieces that end at points from..to-1. A piece runs from middle to middle, so later points never change it. */
 export function pieces(c: CanvasRenderingContext2D, s: Stroke, from: number, to: number) {
+  if (s.d) c.setLineDash(s.d === 1 ? [s.w * 3, s.w * 2.5] : [0.01, s.w * 2]);
   const p = s.p; let was = 0;
   for (let i = Math.max(1, from); i < to; i++) {
     const a = (i - 1) * 3, b = i * 3, w = wide(s, i - 1);
@@ -39,7 +43,7 @@ export function pieces(c: CanvasRenderingContext2D, s: Stroke, from: number, to:
     }
     c.quadraticCurveTo(p[a], p[a + 1], (p[a] + p[b]) / 2, (p[a + 1] + p[b + 1]) / 2);
   }
-  if (was) c.stroke();
+  if (was) c.stroke(); if (s.d) c.setLineDash([]);
 }
 /** The last half piece, up to the tip, and on to where the pen is expected to be. */
 export function tail(c: CanvasRenderingContext2D, s: Stroke, ahead: number[] = []) {
@@ -59,6 +63,7 @@ export function band(c: CanvasRenderingContext2D, s: Stroke) {
   c.lineTo(p[n - 3] + (n === 3 ? 0.01 : 0), p[n - 2]); c.stroke();
 }
 export function whole(c: CanvasRenderingContext2D, s: Stroke) {
+  if (s.f) { const p = s.p; c.fillStyle = s.f; c.beginPath(); c.moveTo(p[0], p[1]); for (let i = 3; i < p.length; i += 3) c.lineTo(p[i], p[i + 1]); c.closePath(); c.fill(); }
   if (!s.k) { c.strokeStyle = c.fillStyle = s.c ?? INK; pieces(c, s, 1, count(s)); tail(c, s); return; }
   c.save(); c.globalCompositeOperation = "multiply"; band(c, s); c.restore(); // ink under it stays black
 }
@@ -66,8 +71,8 @@ export const INK = "#111";
 export function pen(c: CanvasRenderingContext2D, s?: Stroke) { c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = c.fillStyle = s?.c ?? INK; }
 const STEP = 40;
 /** The lines of the paper inside r. They are not ink: rubber and lasso leave them alone. */
-export function sheet(c: CanvasRenderingContext2D, kind: Paper, r: number[], H: number) {
-  c.fillStyle = "#fff"; c.fillRect(0, 0, W, H); if (kind === "blank") return;
+export function sheet(c: CanvasRenderingContext2D, kind: Paper, r: number[], H: number, bg = "#fff") {
+  c.fillStyle = bg; c.fillRect(0, 0, W, H); if (kind === "blank") return;
   const a = Math.max(1, Math.floor(r[1] / STEP)), b = Math.min(Math.ceil(H / STEP) - 1, Math.ceil(r[3] / STEP)), l = Math.max(1, Math.floor(r[0] / STEP)), m = Math.min(W / STEP - 1, Math.ceil(r[2] / STEP));
   if (kind === "dotted") { c.fillStyle = "#b5b5b5"; for (let y = a; y <= b; y++) for (let x = l; x <= m; x++) c.fillRect(x * STEP - 1, y * STEP - 1, 2, 2); return; }
   c.strokeStyle = "#dadada"; c.lineWidth = 1; c.beginPath();
@@ -95,13 +100,16 @@ function cross(a: number, b: number, c: number, d: number, e: number, f: number,
 }
 
 // A stroke's text is made once, so saving a full notebook does not hold up the pen.
-export const write = (d: Doc) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},${d.pdf ? `"pdf":${JSON.stringify(d.pdf)},` : ""}"pages":[${d.pages.map((g) => `\n${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.map((s) => (s.text ??= `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]${g.h || g.pdf ? "}" : ""}`).join(",")}\n]}\n`;
+const KEYS = ["from", "frame", "paper", "bg", "items", "name", "star"] as const;
+const big = (g: Page) => !!(g.h || g.pdf || KEYS.some((k) => g[k] !== undefined));
+const more = (g: Page) => KEYS.filter((k) => g[k] !== undefined).map((k) => `"${k}":${JSON.stringify(g[k])},`).join("");
+export const write = (d: Doc) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},${d.pdf ? `"pdf":${JSON.stringify(d.pdf)},` : ""}"pages":[${d.pages.map((g) => `\n${big(g) ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},${more(g)}"s":` : ""}[${g.strokes.map((s) => (s.text ??= `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}${s.d ? `"d":${s.d},` : ""}${s.f ? `"f":"${s.f}",` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]${big(g) ? "}" : ""}`).join(",")}\n]}\n`;
 export function read(text: string): Doc {
   if (!text.trim()) return empty();
   const d = JSON.parse(text); if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
-  const pages: Page[] = d.pages.map((g: any) => ({ ...(g.h > 0 ? { h: g.h } : {}), ...(g.pdf > 0 ? { pdf: g.pdf } : {}), strokes: (Array.isArray(g) ? g : g.s).map((x: any) => {
+  const pages: Page[] = d.pages.map((g: any) => ({ ...(g.h > 0 ? { h: g.h } : {}), ...(g.pdf > 0 ? { pdf: g.pdf } : {}), ...(Array.isArray(g) ? {} : Object.fromEntries(KEYS.filter((k) => g[k] !== undefined && g[k] !== null).map((k) => [k, g[k]]))), strokes: (Array.isArray(g) ? g : g.s).map((x: any) => {
     if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n: unknown) => typeof n !== "number")) throw new Error("a stroke is damaged");
-    const s = fresh(x.w, { k: x.k === 1 ? 1 : undefined, c: /^#[0-9a-f]{3,6}$/i.test(x.c) ? x.c : undefined, l: Number.isInteger(x.l) ? x.l : undefined }); s.p = x.p; const b = s.box;
+    const s = fresh(x.w, { k: x.k === 1 ? 1 : undefined, c: /^#[0-9a-f]{3,8}$/i.test(x.c) ? x.c : undefined, l: Number.isInteger(x.l) ? x.l : undefined, d: x.d === 1 || x.d === 2 ? x.d : undefined }); if (/^#[0-9a-f]{3,8}$/i.test(x.f)) s.f = x.f; s.p = x.p; const b = s.box;
     for (let i = 0; i < s.p.length; i += 3) { b[0] = Math.min(b[0], s.p[i] - s.w); b[1] = Math.min(b[1], s.p[i + 1] - s.w); b[2] = Math.max(b[2], s.p[i] + s.w); b[3] = Math.max(b[3], s.p[i + 1] + s.w); }
     return s;
   }) }));
@@ -146,7 +154,7 @@ function keep(s: Stroke, x: number, y: number, f: number) {
 }
 /** The same stroke in another place and size. */
 export function shift(s: Stroke, f: (x: number, y: number) => [number, number], size: number): Stroke {
-  const n = fresh(Math.round(s.w * size * 100) / 100, s); for (let i = 0; i < s.p.length; i += 3) { const [x, y] = f(s.p[i], s.p[i + 1]); keep(n, x, y, s.p[i + 2]); } return n;
+  const n = fresh(Math.round(s.w * size * 100) / 100, s); for (let i = 0; i < s.p.length; i += 3) { const [x, y] = f(s.p[i], s.p[i + 1]); keep(n, x, y, s.p[i + 2]); } if (s.f) n.f = s.f; return n;
 }
 /** Most of the stroke lies inside the drawn loop. */
 export function inside(s: Stroke, loop: number[]): boolean {

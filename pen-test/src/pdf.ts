@@ -18,8 +18,10 @@ export class Back {
   }
   get count() { return this.doc.numPages as number; }
   /** Draws what there is now. */
-  paint(c: CanvasRenderingContext2D, n: number, h: number, fine: boolean) {
-    const p = this.pics.get(n); if (p) c.drawImage(p.cv, 0, 0, W, h); const q = this.part; if (fine && q?.n === n) c.drawImage(q.cv, q.r[0], q.r[1], q.r[2] - q.r[0], q.r[3] - q.r[1]);
+  /** Where page n lies in its frame: left, top and size. Its own shape is kept. */
+  place(n: number, frame: number[]): [number, number, number, number] { const p = this.pics.get(n), h = p ? (W * p.cv.height) / p.cv.width : (W * frame[3]) / frame[2], k = Math.min(frame[2] / W, frame[3] / h); return [frame[0] + (frame[2] - W * k) / 2, frame[1] + (frame[3] - h * k) / 2, k, h]; }
+  paint(c: CanvasRenderingContext2D, n: number, frame: number[], fine: boolean) {
+    const p = this.pics.get(n); if (!p) return; const [x, y, k, h] = this.place(n, frame); c.save(); c.translate(x, y); c.scale(k, k); c.drawImage(p.cv, 0, 0, W, h); const q = this.part; if (fine && q?.n === n) c.drawImage(q.cv, q.r[0], q.r[1], q.r[2] - q.r[0], q.r[3] - q.r[1]); c.restore();
   }
   /** What the screen shows now, most needed first. The rest is let go. */
   need(jobs: Job[], keep: Set<number>) {

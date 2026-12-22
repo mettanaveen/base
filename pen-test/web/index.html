@@ -170,7 +170,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     constructor(..._a) {
       this.contentEl = document.getElementById("pen");
       this.file = {};
-      this.app = { vault: { getFileByPath: (p) => books.has(p) ? { path: p } : null, readBinary: async (f) => books.get(f.path).slice(0) }, plugins: { manifests: { "base-pen-test": { version: "0.4.1, web page" } } } };
+      this.app = { vault: { getFileByPath: (p) => books.has(p) ? { path: p } : null, readBinary: async (f) => books.get(f.path).slice(0) }, plugins: { manifests: { "base-pen-test": { version: "0.5.0, web page" } } } };
       this.scope = null;
       this._later = 0;
       this._key = KEY;
@@ -227,8 +227,9 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     if (y + r > b[3]) b[3] = y + r;
     return true;
   }
-  var fresh = (w, o = {}) => ({ ...o.k ? { k: 1 } : {}, ...o.c ? { c: o.c } : {}, ...o.l ? { l: o.l } : {}, w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
+  var fresh = (w, o = {}) => ({ ...o.k ? { k: 1 } : {}, ...o.c ? { c: o.c } : {}, ...o.l ? { l: o.l } : {}, ...o.d ? { d: o.d } : {}, w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
   function pieces(c, s, from, to) {
+    if (s.d) c.setLineDash(s.d === 1 ? [s.w * 3, s.w * 2.5] : [0.01, s.w * 2]);
     const p = s.p;
     let was = 0;
     for (let i = Math.max(1, from); i < to; i++) {
@@ -243,6 +244,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       c.quadraticCurveTo(p[a], p[a + 1], (p[a] + p[b]) / 2, (p[a + 1] + p[b + 1]) / 2);
     }
     if (was) c.stroke();
+    if (s.d) c.setLineDash([]);
   }
   function tail(c, s, ahead = []) {
     const p = s.p, n = p.length;
@@ -275,6 +277,15 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     c.stroke();
   }
   function whole(c, s) {
+    if (s.f) {
+      const p = s.p;
+      c.fillStyle = s.f;
+      c.beginPath();
+      c.moveTo(p[0], p[1]);
+      for (let i = 3; i < p.length; i += 3) c.lineTo(p[i], p[i + 1]);
+      c.closePath();
+      c.fill();
+    }
     if (!s.k) {
       c.strokeStyle = c.fillStyle = s.c ?? INK;
       pieces(c, s, 1, count(s));
@@ -293,8 +304,8 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     c.strokeStyle = c.fillStyle = s?.c ?? INK;
   }
   var STEP = 40;
-  function sheet(c, kind, r, H2) {
-    c.fillStyle = "#fff";
+  function sheet(c, kind, r, H2, bg = "#fff") {
+    c.fillStyle = bg;
     c.fillRect(0, 0, W, H2);
     if (kind === "blank") return;
     const a = Math.max(1, Math.floor(r[1] / STEP)), b = Math.min(Math.ceil(H2 / STEP) - 1, Math.ceil(r[3] / STEP)), l = Math.max(1, Math.floor(r[0] / STEP)), m = Math.min(W / STEP - 1, Math.ceil(r[2] / STEP));
@@ -335,17 +346,21 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     const side = (x, y, u, v2, s, t) => (u - x) * (t - y) - (v2 - y) * (s - x);
     return side(a, b, c, d, e, f) * side(a, b, c, d, g, h) < 0 && side(e, f, g, h, a, b) * side(e, f, g, h, c, d) < 0;
   }
+  var KEYS = ["from", "frame", "paper", "bg", "items", "name", "star"];
+  var big = (g) => !!(g.h || g.pdf || KEYS.some((k) => g[k] !== void 0));
+  var more = (g) => KEYS.filter((k) => g[k] !== void 0).map((k) => `"${k}":${JSON.stringify(g[k])},`).join("");
   var write = (d) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},${d.pdf ? `"pdf":${JSON.stringify(d.pdf)},` : ""}"pages":[${d.pages.map((g) => `
-${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.map((s) => s.text ?? (s.text = `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]${g.h || g.pdf ? "}" : ""}`).join(",")}
+${big(g) ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},${more(g)}"s":` : ""}[${g.strokes.map((s) => s.text ?? (s.text = `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}${s.d ? `"d":${s.d},` : ""}${s.f ? `"f":"${s.f}",` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]${big(g) ? "}" : ""}`).join(",")}
 ]}
 `;
   function read(text) {
     if (!text.trim()) return empty();
     const d = JSON.parse(text);
     if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
-    const pages = d.pages.map((g) => ({ ...g.h > 0 ? { h: g.h } : {}, ...g.pdf > 0 ? { pdf: g.pdf } : {}, strokes: (Array.isArray(g) ? g : g.s).map((x) => {
+    const pages = d.pages.map((g) => ({ ...g.h > 0 ? { h: g.h } : {}, ...g.pdf > 0 ? { pdf: g.pdf } : {}, ...Array.isArray(g) ? {} : Object.fromEntries(KEYS.filter((k) => g[k] !== void 0 && g[k] !== null).map((k) => [k, g[k]])), strokes: (Array.isArray(g) ? g : g.s).map((x) => {
       if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n) => typeof n !== "number")) throw new Error("a stroke is damaged");
-      const s = fresh(x.w, { k: x.k === 1 ? 1 : void 0, c: /^#[0-9a-f]{3,6}$/i.test(x.c) ? x.c : void 0, l: Number.isInteger(x.l) ? x.l : void 0 });
+      const s = fresh(x.w, { k: x.k === 1 ? 1 : void 0, c: /^#[0-9a-f]{3,8}$/i.test(x.c) ? x.c : void 0, l: Number.isInteger(x.l) ? x.l : void 0, d: x.d === 1 || x.d === 2 ? x.d : void 0 });
+      if (/^#[0-9a-f]{3,8}$/i.test(x.f)) s.f = x.f;
       s.p = x.p;
       const b = s.box;
       for (let i = 0; i < s.p.length; i += 3) {
@@ -421,6 +436,7 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
       const [x, y] = f(s.p[i], s.p[i + 1]);
       keep(n, x, y, s.p[i + 2]);
     }
+    if (s.f) n.f = s.f;
     return n;
   }
   function inside(s, loop) {
@@ -544,11 +560,22 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
       return this.doc.numPages;
     }
     /** Draws what there is now. */
-    paint(c, n, h, fine) {
+    /** Where page n lies in its frame: left, top and size. Its own shape is kept. */
+    place(n, frame) {
+      const p = this.pics.get(n), h = p ? W * p.cv.height / p.cv.width : W * frame[3] / frame[2], k = Math.min(frame[2] / W, frame[3] / h);
+      return [frame[0] + (frame[2] - W * k) / 2, frame[1] + (frame[3] - h * k) / 2, k, h];
+    }
+    paint(c, n, frame, fine) {
       const p = this.pics.get(n);
-      if (p) c.drawImage(p.cv, 0, 0, W, h);
+      if (!p) return;
+      const [x, y, k, h] = this.place(n, frame);
+      c.save();
+      c.translate(x, y);
+      c.scale(k, k);
+      c.drawImage(p.cv, 0, 0, W, h);
       const q = this.part;
       if (fine && q?.n === n) c.drawImage(q.cv, q.r[0], q.r[1], q.r[2] - q.r[0], q.r[3] - q.r[1]);
+      c.restore();
     }
     /** What the screen shows now, most needed first. The rest is let go. */
     need(jobs, keep2) {
@@ -620,6 +647,84 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
     }
   };
   var same = (a, b) => a.n === b.n && Math.abs(a.scale - b.scale) < 1e-3 && String(a.part) === String(b.part);
+
+  // src/items.ts
+  var FONTS = { sans: "Helvetica, Arial, sans-serif", serif: "Georgia, 'Times New Roman', serif", mono: "Menlo, Consolas, monospace" };
+  function wrap(text, w, long) {
+    const out = [];
+    for (const row of text.split("\n")) {
+      let now = "";
+      for (const word of row.split(/(?<=\s)/)) {
+        if (now && long((now + word).trimEnd()) > w + 0.5) {
+          out.push(now.trimEnd());
+          now = "";
+        }
+        if (long(word.trimEnd()) <= w + 0.5) {
+          now += word;
+          continue;
+        }
+        for (const ch of word) {
+          if (now && long(now + ch) > w) {
+            out.push(now);
+            now = "";
+          }
+          now += ch;
+        }
+      }
+      out.push(now.trimEnd());
+    }
+    return out;
+  }
+  function item(c, i, photo) {
+    c.save();
+    if (i.r) {
+      const x = i.x + i.w / 2, y = i.y + i.h / 2;
+      c.translate(x, y);
+      c.rotate(i.r);
+      c.translate(-x, -y);
+    }
+    if (i.t === "note") {
+      c.fillStyle = i.c;
+      c.fillRect(i.x, i.y, i.w, i.h);
+      c.fillStyle = "rgba(0,0,0,.06)";
+      c.fillRect(i.x, i.y, i.w, Math.min(i.h, i.w * 0.16));
+    } else if (i.t === "pic") {
+      const p = photo(i.path);
+      if (!p) {
+        c.strokeStyle = "#bbb";
+        c.lineWidth = 1;
+        c.strokeRect(i.x, i.y, i.w, i.h);
+      } else {
+        if (i.fx || i.fy) {
+          const x = i.x + i.w / 2, y = i.y + i.h / 2;
+          c.translate(x, y);
+          c.scale(i.fx ? -1 : 1, i.fy ? -1 : 1);
+          c.translate(-x, -y);
+        }
+        const [a, b, w, h] = i.crop ?? [0, 0, 1, 1], pw = p.naturalWidth, ph = p.naturalHeight;
+        c.drawImage(p, a * pw, b * ph, w * pw, h * ph, i.x, i.y, i.w, i.h);
+      }
+    } else {
+      if (i.fill) {
+        c.fillStyle = i.fill;
+        c.fillRect(i.x, i.y, i.w, i.h);
+      }
+      c.font = `${i.italic ? "italic " : ""}${i.bold ? "700 " : ""}${i.size}px ${FONTS[i.font ?? "sans"] ?? `"${i.font}", ${FONTS.sans}`}`;
+      c.fillStyle = i.c ?? "#111";
+      c.textBaseline = "alphabetic";
+      c.textAlign = i.align === "center" ? "center" : i.align === "right" ? "right" : "left";
+      const step = i.size * (i.line ?? 1.25), x = i.align === "center" ? i.x + i.w / 2 : i.align === "right" ? i.x + i.w : i.x;
+      wrap(i.text, i.w, (s) => c.measureText(s).width).forEach((l, n) => {
+        const y = i.y + step * n + step / 2 + i.size * 0.35;
+        c.fillText(l, x, y);
+        if (!l || !i.under && !i.strike) return;
+        const w = c.measureText(l).width, a = i.align === "center" ? x - w / 2 : i.align === "right" ? x - w : x;
+        if (i.under) c.fillRect(a, y + i.size * 0.12, w, i.size / 16);
+        if (i.strike) c.fillRect(a, y - i.size * 0.28, w, i.size / 16);
+      });
+    }
+    c.restore();
+  }
 
   // src/view.ts
   var VIEW = "base-pen-test";
@@ -703,6 +808,29 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
       this.late = false;
       /** More rows, from the plugin or the web page. */
       this.extra = [];
+      /** Pictures on pages, loaded when first needed. */
+      this.photos = /* @__PURE__ */ new Map();
+      this.photo = (path) => {
+        const had = this.photos.get(path);
+        if (had !== void 0) return had?.complete && had.naturalWidth ? had : null;
+        const f = this.app.vault.getFileByPath(path);
+        if (!f) {
+          this.photos.set(path, null);
+          return null;
+        }
+        const i = createEl("img");
+        this.photos.set(path, i);
+        i.onload = () => {
+          this.pages.forEach((g, n) => {
+            if (g.items?.some((x) => x.t === "pic" && x.path === path)) this.redo(n, [0, 0, W, this.tall(n)]);
+          });
+          this.calm();
+        };
+        i.src = this.app.vault.getResourcePath(f);
+        return null;
+      };
+      /** The PDF of a page. A notebook can use several. */
+      this.more = /* @__PURE__ */ new Map();
       this.start = 0;
       this.beat = 0;
       this.first = 0;
@@ -739,6 +867,7 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
         this.paper = d.paper;
         this.broken = null;
         this.tops = [];
+        this.drop2();
         void this.under(d.pdf);
         if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id;
       } catch (e) {
@@ -757,6 +886,7 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
     clear() {
       Object.assign(this, empty());
       this.tops = [];
+      this.drop2();
       void this.under(void 0);
       this.layer = 0;
       this.broken = null;
@@ -787,16 +917,7 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
           this.placed = false;
           this.changed();
         }
-        this.back_ = new Back(doc, () => this.id !== null, (n) => {
-          this.pages.forEach((g, i) => {
-            if (g.pdf === n) this.redo(i, [0, 0, W, this.tall(i)]);
-          });
-          if (this.id === null && performance.now() - this.lastPen > 300) this.paint(true);
-          else {
-            this.late = true;
-            this.rested();
-          }
-        });
+        this.back_ = this.backFor(doc);
         this.measure();
       } catch (e) {
         new Notice(`${e.message}. What you wrote is still here.`, 9e3);
@@ -918,6 +1039,7 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
       this.back_?.close();
       this.back_ = null;
       this.pdf = void 0;
+      this.drop2();
     }
     onResize() {
       this.measure();
@@ -1110,13 +1232,68 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
     /** Strokes of the layers you see, lowest first, inside r. */
     draw(c, n, r, fine = false) {
       const g = this.pages[n];
-      sheet(c, g.pdf ? "blank" : this.paper, r, this.tall(n));
-      if (g.pdf) this.back_?.paint(c, g.pdf, this.tall(n), fine);
-      pen(c);
-      const all = g.strokes;
-      for (const l of this.layers) if (!l.off) {
-        for (const s of all) if ((s.l ?? 0) === l.id && !this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(c, s);
+      sheet(c, g.paper ?? (g.pdf ? "blank" : this.paper), r, this.tall(n), g.bg);
+      if (g.pdf) {
+        const f = this.frameOf(n);
+        if (g.frame) {
+          c.fillStyle = "#fff";
+          c.fillRect(f[0], f[1], f[2], f[3]);
+        }
+        this.backOf(g)?.paint(c, g.pdf, f, fine);
       }
+      const all = g.strokes, low = this.layers[0]?.id, things = (up) => {
+        for (const i of g.items ?? []) if (!!i.up === up) item(c, i, this.photo);
+        pen(c);
+      };
+      things(false);
+      if (this.layers[0]?.off) things(true);
+      for (const l of this.layers) {
+        if (!l.off) {
+          for (const s of all) if ((s.l ?? 0) === l.id && !this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(c, s);
+        }
+        if (l.id === low && !l.off) things(true);
+      }
+    }
+    frameOf(n) {
+      return this.pages[n].frame ?? [0, 0, W, this.tall(n)];
+    }
+    calm() {
+      if (this.id === null && performance.now() - this.lastPen > 300) this.paint(true);
+      else {
+        this.late = true;
+        this.rested();
+      }
+    }
+    backOf(g) {
+      if (!g.from) return this.back_;
+      const had = this.more.get(g.from);
+      if (had !== void 0) return had;
+      const path = g.from;
+      this.more.set(path, null);
+      void Back.open(this.app, path).then((doc) => {
+        if (!this.more.has(path)) {
+          void doc.destroy?.();
+          return;
+        }
+        this.more.set(path, this.backFor(doc, path));
+        this.paint(true);
+      }, (e) => {
+        new Notice(`${e.message}. What you wrote is still here.`, 9e3);
+      });
+      return null;
+    }
+    backFor(doc, from) {
+      return new Back(doc, () => this.id !== null, (n) => {
+        this.pages.forEach((g, i) => {
+          if (g.pdf === n && g.from === from) this.redo(i, [0, 0, W, this.tall(i)]);
+        });
+        this.calm();
+      });
+    }
+    drop2() {
+      for (const b of this.more.values()) b?.close();
+      this.more.clear();
+      this.photos.clear();
     }
     // ---- what is where ----
     measure() {
@@ -1261,26 +1438,33 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
     }
     /** What the PDF has to draw: pages on the screen, the part you zoomed into, then the next page. */
     order(a, e) {
-      const b = this.back_;
-      if (!b) return;
-      const jobs = [], keep2 = /* @__PURE__ */ new Set(), k = this.z * this.dpr;
-      for (let n = a; n <= e; n++) {
+      const k = this.z * this.dpr, all = /* @__PURE__ */ new Map(), of = (g2) => {
+        const b2 = this.backOf(g2);
+        if (!b2) return null;
+        let o = all.get(b2);
+        if (!o) all.set(b2, o = { jobs: [], keep: /* @__PURE__ */ new Set() });
+        return o;
+      };
+      if (!this.back_ && !this.more.size && !this.pages[a]?.from) return;
+      if (this.back_) all.set(this.back_, { jobs: [], keep: /* @__PURE__ */ new Set() });
+      for (const b2 of this.more.values()) if (b2) all.set(b2, { jobs: [], keep: /* @__PURE__ */ new Set() });
+      const add = (n) => {
         const g2 = this.pages[n];
-        if (!g2.pdf) continue;
-        keep2.add(g2.pdf);
-        jobs.push({ n: g2.pdf, scale: this.want(n), part: null });
+        if (!g2?.pdf) return;
+        const o = of(g2);
+        if (!o) return;
+        o.keep.add(g2.pdf);
+        o.jobs.push({ n: g2.pdf, scale: this.want(n) * (this.frameOf(n)[2] / W), part: null });
+      };
+      for (let n = a; n <= e; n++) add(n);
+      const m = this.pageAt((this.vh / 2 - this.y) / this.z), g = this.pages[m], b = g.pdf ? this.backOf(g) : null;
+      if (b && g.pdf && k > this.want(m) + 1e-3) {
+        const [px, py, s, h] = b.place(g.pdf, this.frameOf(m)), q = k * s, on = (v2) => Math.round(v2 * q) / q, t = -this.y / this.z - this.topOf(m), l = -this.x / this.z;
+        const r = [on(Math.max(0, (l - px) / s)), on(Math.max(0, (t - py) / s)), on(Math.min(W, (l + this.vw / this.z - px) / s)), on(Math.min(h, (t + this.vh / this.z - py) / s))];
+        if (r[2] > r[0] && r[3] > r[1]) of(g).jobs.push({ n: g.pdf, scale: q, part: r });
       }
-      const m = this.pageAt((this.vh / 2 - this.y) / this.z), g = this.pages[m];
-      if (g.pdf && k > this.want(m) + 1e-3) {
-        const on = (v2) => Math.round(v2 * k) / k, t = -this.y / this.z - this.topOf(m), r = [on(Math.max(0, -this.x / this.z)), on(Math.max(0, t)), on(Math.min(W, (this.vw - this.x) / this.z)), on(Math.min(this.tall(m), t + this.vh / this.z))];
-        if (r[2] > r[0] && r[3] > r[1]) jobs.push({ n: g.pdf, scale: k, part: r });
-      }
-      const next = this.pages[e + 1];
-      if (next?.pdf) {
-        keep2.add(next.pdf);
-        jobs.push({ n: next.pdf, scale: this.want(e + 1), part: null });
-      }
-      b.need(jobs, keep2);
+      add(e + 1);
+      for (const [x, o] of all) x.need(o.jobs, o.keep);
     }
     get around() {
       return getComputedStyle(document.body).getPropertyValue("color-scheme") === "dark" || document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9";
@@ -1523,7 +1707,7 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
       }
       let s = this.now;
       if (!s) return;
-      let more = false;
+      let more2 = false;
       if (this.snap) {
         if (this.snap === "line") {
           const [x, y] = this.at(e);
@@ -1538,9 +1722,9 @@ ${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.m
       }
       for (const q of list) {
         const [x, y] = this.at(q);
-        more = put(s, x, y, this.press(q), Math.max(0.35 / this.z, s.w * 0.14)) || more;
+        more2 = put(s, x, y, this.press(q), Math.max(0.35 / this.z, s.w * 0.14)) || more2;
       }
-      if (more && !s.k) {
+      if (more2 && !s.k) {
         const c = this.b;
         c.save();
         this.aim(c, this.on);
