@@ -5,7 +5,7 @@ import { Confirm, Pick } from "./modals";
 
 // ---- opening zip files: EPUB, Word, Excel and PowerPoint are all zips ----
 const MOST = 300e6;
-async function unzip(data: ArrayBuffer) {
+export async function unzip(data: ArrayBuffer) {
   const v = new DataView(data), at: Map<string, [number, number, number, number]> = new Map(); let e = data.byteLength - 22;
   while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
   if (e < 0) throw new Error("This file is damaged or not what its name says.");
@@ -333,7 +333,7 @@ export class StorageSheet extends Modal {
   }
   /** What can go, and what is hidden. Nothing goes without a tap, and all of it can come back from Trash. */
   private async tidy(el: HTMLElement) {
-    const p = this.p, s = p.store, old = s.downloads(), none = await s.hollow(), hidden = p.settings.hidden.filter((d) => this.app.vault.getAbstractFileByPath(d)), bin = await s.trashed(); el.empty();
+    const p = this.p, s = p.store, old = s.downloads(), none = await s.hollow(), blank = await s.blanks(), hidden = p.settings.hidden.filter((d) => this.app.vault.getAbstractFileByPath(d)), bin = await s.trashed(); el.empty();
     const again = () => { p.eachDesk((v) => v.refresh()); return this.tidy(el); };
     const line = (name: string, note: string, acts: [string, () => Promise<unknown>][]) => {
       const r = el.createDiv({ cls: "bd-row bd-tidy" }), w = r.createDiv({ cls: "bd-row-main" }).createDiv({ cls: "bd-row-title" }); w.createDiv({ text: name }); w.createDiv({ cls: "bd-under", text: note });
@@ -343,7 +343,9 @@ export class StorageSheet extends Modal {
     el.createEl("h3", { text: "Can go" });
     for (const d of old) { const n = this.app.vault.getFiles().filter((f) => f.path.startsWith(d.path + "/")).length; line(d.path, `Old download, ${n} files. The installed plugin does not need it.`, [...(s.hid(d.path) ? [] : [["Hide", () => hide(d.path)] as [string, () => Promise<unknown>]]), ["Move to Trash", () => s.trashFolder(d)]]); }
     for (const d of none) line(d.path, "Empty folder", [["Move to Trash", () => s.trashFolder(d)]]);
-    if (!old.length && !none.length) el.createDiv({ cls: "bd-under", text: "Nothing left over." });
+    for (const f of blank) line(f.path, s.kind(f) === "board" ? "Empty drawing" : "Empty note", [["Move to Trash", () => p.trash([f])]]);
+    if (old.length + none.length + blank.length > 1) { const b = el.createEl("button", { cls: "bd-solid bd-tidy-all", text: "Move all of these to Trash" }); b.onclick = () => new Confirm(this.app, `Move ${old.length + none.length + blank.length} things to Trash?`, "You can put them back from there.", "Move to Trash", () => void (async () => { for (const d of [...old, ...none]) if (this.app.vault.getFolderByPath(d.path)) await s.trashFolder(d); if (blank.length) await p.trash(blank); await again(); })().catch((e) => new Notice((e as Error).message))).open(); }
+    if (!old.length && !none.length && !blank.length) el.createDiv({ cls: "bd-under", text: "Nothing left over." });
     if (bin.length) line("In Trash", bin.length === 1 ? "1 thing" : `${bin.length} things`, [["Open", async () => { this.close(); await p.openDesk(); p.eachDesk((v) => v.go("trash")); }]]);
     if (hidden.length) { el.createEl("h3", { text: "Hidden" }); for (const d of hidden) line(d, "Not shown in Library, Home and lists", [["Show again", () => p.set({ hidden: p.settings.hidden.filter((x) => x !== d) }, false)]]); }
   }

@@ -15,6 +15,7 @@ import { AI, AISettings, AI_DEFAULTS, PROVIDERS } from "./ai";
 import { CHAT, ChatView, PickFile, PickText } from "./chat";
 import { Win } from "./window";
 import { BackupSheet, CompareSheet, StorageSheet, daily } from "./bring";
+import { UpdateSheet } from "./update";
 import { Column } from "./column";
 import { Translate } from "./translate";
 import { Web } from "./web";
@@ -156,6 +157,7 @@ export default class BaseDesk extends Plugin {
     this.register(() => {
       document.body.removeClasses([...document.body.classList].filter((c) => c.startsWith("bd-")));
       this.homeButton?.remove();
+      this.gone = true;
       void this.recorder.stop();
       void this.history.flush();
       this.previews.stop();
@@ -358,7 +360,7 @@ export default class BaseDesk extends Plugin {
       { id: "related", name: "Related pages", icon: "bd-related", group: "Look things up", run: () => { const f = this.app.workspace.getActiveFile(); if (f && this.connect.fits(f)) void openRelated(this, f); else new Notice("Open a page first."); } },
       { id: "vocabulary", name: "Vocabulary", icon: "book-plus", group: "Look things up", run: () => void openVocabulary(this) },
       { id: "compare", name: "Compare two files", icon: "columns-2", group: "Look things up", run: () => new CompareSheet(this).open() },
-      { id: "backup", name: "Encrypted backup", icon: "lock", group: "Keep safe", run: () => new BackupSheet(this).open() }, { id: "storage", name: "Storage and clean-up", icon: "hard-drive", group: "Keep safe", run: () => new StorageSheet(this).open() });
+      { id: "backup", name: "Encrypted backup", icon: "lock", group: "Keep safe", run: () => new BackupSheet(this).open() }, { id: "update", name: "Update Base Desk", icon: "download", group: "Keep safe", run: () => new UpdateSheet(this).open() }, { id: "storage", name: "Storage and clean-up", icon: "hard-drive", group: "Keep safe", run: () => new StorageSheet(this).open() });
     out.push({ id: "commands", name: "Every command", icon: "list", group: "Obsidian", run: () => new PickCommand(this).open() });
     out.push({ id: "files", name: "Files", icon: "folder-tree", group: "Obsidian", run: () => this.app.workspace.leftSplit.toggle() },
       { id: "links", name: "Links", icon: "link", group: "Obsidian", run: () => this.app.workspace.rightSplit.toggle() });
@@ -601,7 +603,19 @@ export default class BaseDesk extends Plugin {
     return c.executeCommandById(id) as boolean;
   }
 
+  /** A drawing made here and left without a line in it goes to Trash, so that a tap by mistake leaves nothing behind. */
+  private async dropBlank(f: TFile) {
+    const shown = () => { let on = false; const ws = this.app.workspace; ws.iterateAllLeaves((l) => { const side = l.getRoot(); if (side === ws.leftSplit || side === ws.rightSplit) return; /* outline and links only follow a page */ if ((l.view as any).file === f || (l.getViewState().state as any)?.file === f.path) on = true; }); return on; };
+    for (let i = 0; i < 40 && !shown(); i++) await sleep(150);
+    while (shown()) { await sleep(1500); if (this.gone) return; }
+    await sleep(2500); // Excalidraw saves as it closes
+    const now = this.app.vault.getFileByPath(f.path); if (!now || shown() || !(await this.store.isBlank(now))) return;
+    if (Object.values(this.app.metadataCache.resolvedLinks).some((x) => f.path in x)) return; // it is on a project or a page
+    await this.trash([now]);
+  }
+  private gone = false;
   make(kind: "notebook" | "board", to: TFile | null) {
+    if (kind === "board" && !to) { const off = this.app.vault.on("create", (f) => { if (f instanceof TFile && (f.extension === "canvas" || /\.excalidraw(\.md)?$/i.test(f.name))) { this.app.vault.offref(off); void this.dropBlank(f).catch((e) => console.error("Base Desk: blank drawing", e)); } }); window.setTimeout(() => this.app.vault.offref(off), 15000); }
     this.waiting = to ? { kind, to, until: Date.now() + 3 * 60 * 1000 } : null;
     if (kind === "notebook") this.command("finenotes:create-handwriting-note", "Notebooks could not start. Look in Settings, Base Desk.");
     else if ((this.app as any).commands.commands["obsidian-excalidraw-plugin:excalidraw-autocreate-newtab"])
@@ -734,6 +748,7 @@ class DeskSettings extends PluginSettingTab {
     new Setting(el).setName("Translation").setDesc("Each pair of languages downloads the first time you use it in Translate.").addButton((b) => b.setButtonText("Open Translate").onClick(() => { (this.app as any).setting.close(); p.translate.show(""); }));
     }
     if (this.part === "Files") {
+    new Setting(el).setName("Base Desk " + p.manifest.version).setDesc("Update from GitHub or from a file. Nothing is put among your notes.").addButton((b) => b.setButtonText("Update").onClick(() => new UpdateSheet(p).open()));
     new Setting(el).setName("Folder").setDesc("Where thoughts, projects, notes, meetings, recordings and history are kept. Changing this does not move what is already there.")
       .addText((t) => {
         t.setValue(p.settings.root);

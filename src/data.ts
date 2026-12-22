@@ -539,6 +539,30 @@ export class Store {
     return out;
   }
 
+  /** Nothing was ever written or drawn in it. Only sure cases: anything that cannot be read counts as not empty. */
+  async isBlank(f: TFile): Promise<boolean> {
+    try {
+      const text = await this.app.vault.read(f);
+      if (f.extension === "canvas") { const c = text.trim() ? JSON.parse(text) : {}; return !(c.nodes ?? []).length && !(c.edges ?? []).length; }
+      if (/\.excalidraw\.md$/i.test(f.name) || f.extension === "excalidraw") {
+        const ea = (window as any).ExcalidrawAutomate?.getAPI?.(); if (!ea?.getSceneFromFile) return false;
+        try { const s = await ea.getSceneFromFile(f); return Array.isArray(s?.elements) && !s.elements.some((x: any) => !x.isDeleted); } finally { ea.destroy?.(); }
+      }
+      return f.extension === "md" && !text.trim();
+    } catch { return false; }
+  }
+  /** Blank notes and drawings that nothing links to and that are not open or just made. */
+  async blanks(): Promise<TFile[]> {
+    const out: TFile[] = [], open = new Set<string>(), linked = new Set(Object.values(this.app.metadataCache.resolvedLinks).flatMap((x) => Object.keys(x)));
+    const ws = this.app.workspace;
+    ws.iterateAllLeaves((l) => { const side = l.getRoot(); if (side === ws.leftSplit || side === ws.rightSplit) return; /* side panels only follow a page */ const p = (l.view as any).file?.path ?? (l.getViewState().state as any)?.file; if (p) open.add(p); });
+    for (const f of this.app.vault.getFiles()) {
+      const k = this.kind(f); if ((k !== "note" && k !== "board") || linked.has(f.path) || open.has(f.path) || Date.now() - f.stat.ctime < 6e5 || (k === "note" && f.stat.size > 200) || f.stat.size > 60000) continue;
+      if (await this.isBlank(f)) out.push(f);
+    }
+    return out;
+  }
+
   async trashed(): Promise<{ when: string; path: string; paths: string[]; dir: string; folder?: boolean }[]> {
     const fs = this.app.vault.adapter;
     if (!(await fs.exists(this.bin))) return [];
