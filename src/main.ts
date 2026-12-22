@@ -153,6 +153,9 @@ export default class BaseDesk extends Plugin {
       void this.aiNote();
       // Moving and renaming must never wait for a question about links. Set once; it can be changed back in Obsidian.
       const vault = this.app.vault as any; if (!this.app.loadLocalStorage("base-desk-links")) { this.app.saveLocalStorage("base-desk-links", "1"); if (!vault.getConfig?.("alwaysUpdateLinks")) vault.setConfig?.("alwaysUpdateLinks", true); }
+      // Books that arrive by sync are tied to their notes at once, so no book stands on the shelf twice.
+      let pairing = 0; const pair = (f: { path: string }) => { if (!/\.(pdf|notebook\.md)$/i.test(f.path) || this.store.kept(f.path)) return; window.clearTimeout(pairing); pairing = window.setTimeout(() => void this.pairOlder().catch((e) => console.error("Base Desk: books and notes", e)), 2000); };
+      this.registerEvent(this.app.vault.on("create", pair)); this.registerEvent(this.app.vault.on("rename", pair)); this.register(() => window.clearTimeout(pairing));
       window.setTimeout(() => void this.tuckIn().then(() => this.pairOlder()).then(() => this.putAside()).then(() => this.dropOld()).catch((e) => console.error("Base Desk: writing on PDFs", e)), 4000);
     });
     this.register(() => {
