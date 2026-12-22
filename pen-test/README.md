@@ -13,3 +13,4 @@ Then close Obsidian fully, open it, turn on **Base Pen test** in Settings, Commu
 To remove it: Settings, Community plugins, Base Pen test, Uninstall. Then delete `Pen test.basepen`.
 
 The icons in `web` are from Lucide (ISC licence, https://lucide.dev/license).
+`web/pdf.min.js` and `web/pdf.worker.min.js` are PDF.js by Mozilla (Apache 2.0, https://github.com/mozilla/pdf.js), used only by the web page; in Obsidian its own PDF reader is used.

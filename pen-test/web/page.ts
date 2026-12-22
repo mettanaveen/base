@@ -1,6 +1,12 @@
-import { TextFileView } from "obsidian";
+import * as shim from "obsidian";
 import { PenView } from "../src/view";
-const v = new (PenView as any)(null); void v.onOpen(); v.setViewData((TextFileView as any).load(), true);
+import { empty, write } from "../src/ink";
+const { TextFileView, books, Notice } = shim as any;
+const v = new (PenView as any)(null); void v.onOpen(); v.setViewData(TextFileView.load(), true);
+const pick = document.createElement("input"); pick.type = "file"; pick.accept = "application/pdf,.pdf"; pick.id = "pdf-file"; pick.hidden = true; document.body.appendChild(pick);
+const show = (key: string, start: string) => { v.keepNow(); const had = v.use(key); v.setViewData(had || start, true); };
+pick.onchange = async () => { const f = pick.files?.[0]; pick.value = ""; if (!f) return; books.set(f.name, await f.arrayBuffer()); new Notice(`Opening ${f.name}. It stays on this device.`, 3000); show(":" + f.name, write({ ...empty(), pdf: f.name })); };
+v.extra = [["Write on a PDF", "file-text", () => pick.click()], ["Back to the notebook", "notebook-text", () => show("", "")]];
 new MutationObserver(() => v.measure()).observe(document.documentElement, { attributes: true });
 addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? v.again() : v.back(); } });
 (window as any).V = v;

@@ -12,11 +12,19 @@ export const setIcon = (e: HTMLElement, n: string) => { e.innerHTML = `<svg view
 export const Platform = { isMobile: navigator.maxTouchPoints > 1 };
 export class Notice { constructor(t: string, ms = 5000) { const n = make("div", { cls: "note", text: t, attr: { role: "status" } }); document.body.appendChild(n); n.onclick = () => n.remove(); if (ms) setTimeout(() => n.remove(), ms); } }
 const KEY = "base-pen-test";
+/** PDFs picked on this visit. They stay on the device and are not stored. */
+export const books = new Map<string, ArrayBuffer>();
+export async function loadPdfJs() {
+  const w = window as any; if (!w.pdfjsLib) await new Promise<void>((ok, no) => { const s = document.createElement("script"); s.src = "pdf.min.js"; s.onload = () => ok(); s.onerror = () => no(new Error("The PDF reader could not be loaded")); document.head.appendChild(s); });
+  if (!w.pdfjsLib.GlobalWorkerOptions.workerSrc) { try { w.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([await (await fetch("pdf.worker.min.js")).text()], { type: "text/javascript" })); } catch { w.pdfjsLib.GlobalWorkerOptions.workerSrc = "pdf.worker.min.js"; } }
+  return w.pdfjsLib;
+}
 export class TextFileView {
-  contentEl = document.getElementById("pen")!; file = {}; app = { plugins: { manifests: { "base-pen-test": { version: "0.3.0, web page" } } } }; scope = null; private _later = 0;
+  contentEl = document.getElementById("pen")!; file = {}; app = { vault: { getFileByPath: (p: string) => (books.has(p) ? { path: p } : null), readBinary: async (f: { path: string }) => books.get(f.path)!.slice(0) }, plugins: { manifests: { "base-pen-test": { version: "0.4.0, web page" } } } }; scope = null; private _later = 0; private _key = KEY;
   constructor(..._a: any[]) {}
   registerDomEvent(e: EventTarget, t: string, f: any, o?: any) { e.addEventListener(t, f, o); } register() {}
   requestSave() { clearTimeout(this._later); this._later = window.setTimeout(() => void this.save(), 2000); }
-  async save() { try { localStorage.setItem(KEY, (this as any).getViewData()); } catch { /* full or not allowed: this is only a test page */ } }
-  static load() { try { return localStorage.getItem(KEY) ?? ""; } catch { return ""; } }
+  async save() { try { localStorage.setItem(this._key, (this as any).getViewData()); } catch { /* full or not allowed: this is only a test page */ } }
+  use(key: string) { this._key = KEY + key; return TextFileView.load(this._key); }
+  static load(k = KEY) { try { return localStorage.getItem(k) ?? ""; } catch { return ""; } }
 }

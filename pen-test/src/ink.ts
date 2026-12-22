@@ -1,15 +1,16 @@
 /** One stroke: x, y and pressure (0 to 1) after each other, in page units. */
 export interface Look { /** 1: highlighter */ k?: 1; /** colour */ c?: string; /** layer */ l?: number }
 export interface Stroke extends Look { w: number; p: number[]; box: [number, number, number, number]; text?: string }
-export interface Page { strokes: Stroke[] }
+/** h: height in page units, H when left out. pdf: which page of the PDF lies under it, from 1. */
+export interface Page { strokes: Stroke[]; h?: number; pdf?: number }
 export interface Layer { id: number; name: string; off?: 1 }
 export type Paper = "blank" | "lined" | "squared" | "dotted";
-export interface Doc { pages: Page[]; layers: Layer[]; paper: Paper }
+export interface Doc { pages: Page[]; layers: Layer[]; paper: Paper; /** the PDF's path */ pdf?: string }
 export const empty = (): Doc => ({ pages: [{ strokes: [] }], layers: [{ id: 0, name: "Layer 1" }], paper: "blank" });
 export const W = 1000, H = 1414, GAP = 24;
 
 /** Line width at point i: a light touch is thin, a firm one thick. */
-const wide = (s: Stroke, i: number) => s.w * (0.35 + 1.15 * s.p[i * 3 + 2]);
+const wide = (s: Stroke, i: number) => { const x = Math.min(0.3, Math.max(0, s.w - 3) * 0.06); return s.w * (0.35 + x + (1.15 - 2 * x) * s.p[i * 3 + 2]); }; // a thick pen swells less: its full width coming late looks like lag
 export const count = (s: Stroke) => s.p.length / 3;
 
 /** Adds a point. False when the pen has not really moved. */
@@ -17,7 +18,7 @@ export function put(s: Stroke, x: number, y: number, force: number, least: numbe
   const n = s.p.length;
   if (n) {
     if (Math.hypot(x - s.p[n - 3], y - s.p[n - 2]) < least) return false;
-    force = s.p[n - 1] + (force - s.p[n - 1]) * 0.4; // pressure jumps would show as beads
+    force = s.p[n - 1] + (force - s.p[n - 1]) * (s.w > 3 ? 0.65 : 0.4); // pressure jumps would show as beads
   }
   s.p.push(Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(force * 1000) / 1000);
   const r = s.w, b = s.box;
@@ -65,7 +66,7 @@ export const INK = "#111";
 export function pen(c: CanvasRenderingContext2D, s?: Stroke) { c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = c.fillStyle = s?.c ?? INK; }
 const STEP = 40;
 /** The lines of the paper inside r. They are not ink: rubber and lasso leave them alone. */
-export function sheet(c: CanvasRenderingContext2D, kind: Paper, r: number[]) {
+export function sheet(c: CanvasRenderingContext2D, kind: Paper, r: number[], H: number) {
   c.fillStyle = "#fff"; c.fillRect(0, 0, W, H); if (kind === "blank") return;
   const a = Math.max(1, Math.floor(r[1] / STEP)), b = Math.min(Math.ceil(H / STEP) - 1, Math.ceil(r[3] / STEP)), l = Math.max(1, Math.floor(r[0] / STEP)), m = Math.min(W / STEP - 1, Math.ceil(r[2] / STEP));
   if (kind === "dotted") { c.fillStyle = "#b5b5b5"; for (let y = a; y <= b; y++) for (let x = l; x <= m; x++) c.fillRect(x * STEP - 1, y * STEP - 1, 2, 2); return; }
@@ -94,11 +95,11 @@ function cross(a: number, b: number, c: number, d: number, e: number, f: number,
 }
 
 // A stroke's text is made once, so saving a full notebook does not hold up the pen.
-export const write = (d: Doc) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},"pages":[${d.pages.map((g) => `\n[${g.strokes.map((s) => (s.text ??= `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}\n]}\n`;
+export const write = (d: Doc) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},${d.pdf ? `"pdf":${JSON.stringify(d.pdf)},` : ""}"pages":[${d.pages.map((g) => `\n${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.map((s) => (s.text ??= `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]${g.h || g.pdf ? "}" : ""}`).join(",")}\n]}\n`;
 export function read(text: string): Doc {
   if (!text.trim()) return empty();
   const d = JSON.parse(text); if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
-  const pages = d.pages.map((g: any[]) => ({ strokes: g.map((x) => {
+  const pages: Page[] = d.pages.map((g: any) => ({ ...(g.h > 0 ? { h: g.h } : {}), ...(g.pdf > 0 ? { pdf: g.pdf } : {}), strokes: (Array.isArray(g) ? g : g.s).map((x: any) => {
     if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n: unknown) => typeof n !== "number")) throw new Error("a stroke is damaged");
     const s = fresh(x.w, { k: x.k === 1 ? 1 : undefined, c: /^#[0-9a-f]{3,6}$/i.test(x.c) ? x.c : undefined, l: Number.isInteger(x.l) ? x.l : undefined }); s.p = x.p; const b = s.box;
     for (let i = 0; i < s.p.length; i += 3) { b[0] = Math.min(b[0], s.p[i] - s.w); b[1] = Math.min(b[1], s.p[i + 1] - s.w); b[2] = Math.max(b[2], s.p[i] + s.w); b[3] = Math.max(b[3], s.p[i + 1] + s.w); }
@@ -107,7 +108,7 @@ export function read(text: string): Doc {
   const layers: Layer[] = (Array.isArray(d.layers) ? d.layers : []).filter((l: any) => Number.isInteger(l?.id)).map((l: any) => ({ id: l.id, name: String(l.name ?? "Layer"), ...(l.off ? { off: 1 as const } : {}) }));
   if (!layers.length) layers.push({ id: 0, name: "Layer 1" });
   for (const g of pages) for (const s of g.strokes as Stroke[]) if (!layers.some((l) => l.id === (s.l ?? 0))) layers.push({ id: s.l ?? 0, name: "Layer " + (layers.length + 1) }); // never ink that nobody can see
-  return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted"].includes(d.paper) ? d.paper : "blank" };
+  return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted"].includes(d.paper) ? d.paper : "blank", ...(typeof d.pdf === "string" && d.pdf ? { pdf: d.pdf } : {}) };
 }
 
 /**

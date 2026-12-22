@@ -1,12 +1,13 @@
 import { Notice, Platform, TextFileView, setIcon } from "obsidian";
 import { type Box, GAP, H, INK, type Layer, type Page, type Paper, type Stroke, W, YELLOW, around, band, count, cut, empty, even, expect, fresh, inside, pen, pieces, put, read, shape, sheet, shift, tail, touches, whole, write } from "./ink";
+import { Back } from "./pdf";
 
 export const VIEW = "base-pen-test";
 /** What the pages held before and after. The strokes themselves never change, so this costs next to nothing. */
 type Step = { page: number; a: Stroke[]; b: Stroke[]; layers?: [Layer[], Layer[]] }[];
 type Tool = "pen" | "marker" | "eraser" | "part" | "lasso";
 interface Cache { cv: HTMLCanvasElement; scale: number }
-const MOST = 9e6; // pixels in one page picture; iPadOS refuses canvases above 16.7 million
+const MOST = 10.5e6; // pixels in one page picture; iPadOS refuses canvases above 16.7 million
 const ERASER = 9;
 const INKS: [string, string][] = [["Black", INK], ["Grey", "#8a8a8a"], ["Blue", "#1f4fd8"], ["Red", "#c8281e"], ["Green", "#1d7a3a"]], MARKS: [string, string][] = [["Yellow", YELLOW], ["Grey", "#d2d2d2"], ["Pink", "#ffb3cf"], ["Blue", "#a9d6ff"], ["Green", "#b9ecae"]];
 const PAPERS: [Paper, string][] = [["blank", "Blank"], ["lined", "Lined"], ["squared", "Squared"], ["dotted", "Dotted"]];
@@ -18,7 +19,7 @@ export class PenView extends TextFileView {
   private box!: HTMLElement; private base!: HTMLCanvasElement; private live!: HTMLCanvasElement; private b!: CanvasRenderingContext2D; private l!: CanvasRenderingContext2D;
   private cache = new Map<number, Cache>();
   private tool: Tool = "pen"; private rubs: "eraser" | "part" = "eraser"; private width = 3; private ink = INK; private broad = 26; private mark = YELLOW;
-  private layers: Layer[] = empty().layers; private paper: Paper = "blank"; private layer = 0; private menuEl: HTMLElement | null = null; private menuOf = ""; private still = 0; private rest: [number, number] = [0, 0]; private snap: "line" | "shape" | null = null; private finger = false; private lead = 16; private way: [number, number, number][] = [];
+  private layers: Layer[] = empty().layers; private paper: Paper = "blank"; private pdf: string | undefined; private back_: Back | null = null; private tops: number[] = []; private layer = 0; private menuEl: HTMLElement | null = null; private menuOf = ""; private still = 0; private rest: [number, number] = [0, 0]; private snap: "line" | "shape" | null = null; private finger = false; private lead = 16; private way: [number, number, number][] = [];
   private done: Step[] = []; private undone: Step[] = [];
   // what the pen does now
   private id: number | null = null; private on = 0; private now: Stroke | null = null; private drawn = 0; private rubbing: Stroke[] | null = null; private loop: number[] | null = null;
@@ -28,21 +29,31 @@ export class PenView extends TextFileView {
   private hands = new Map<number, { x: number; y: number }>(); private from: { x: number; y: number; z: number; t: number } | null = null; private moved = 0; private vx = 0; private vy = 0; private vt = 0; private glide = 0; private lastPen = 0;
   private frame = 0; private settle = 0;
   // numbers
-  private panel!: HTMLElement; private lag: number[] = []; private cost: number[] = []; private rate: number[] = []; private gaps: number[] = []; private slow = 0; private frames = 0; private palms = 0; private cut = 0; private seen = 0; private kind = "";
+  private panel!: HTMLElement; private lag: number[] = []; private cost: number[] = []; private rate: number[] = []; private gaps: number[] = []; private byWidth: Record<number, [number, number]> = {}; private slow = 0; private frames = 0; private palms = 0; private cut = 0; private seen = 0; private kind = "";
   private buttons: Record<string, HTMLElement> = {};
 
   getViewType() { return VIEW; }
   getIcon() { return "pen-line"; }
 
   // ---- file ----
-  getViewData() { return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper }); }
+  getViewData() { return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper, pdf: this.pdf }); }
   setViewData(data: string, clear: boolean) {
     this.end(false); this.unselect(); window.clearTimeout(this.saveLater); this.since = 0;
-    try { const d = read(data); this.pages = d.pages; this.layers = d.layers; this.paper = d.paper; this.broken = null; if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
+    try { const d = read(data); this.pages = d.pages; this.layers = d.layers; this.paper = d.paper; this.broken = null; this.tops = []; void this.under(d.pdf); if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
     catch (e) { this.broken = data; this.pages = [{ strokes: [] }]; new Notice(`This page could not be read (${(e as Error).message}). It is left as it is.`, 0); }
     this.done = []; this.undone = []; this.cache.clear(); if (clear) this.placed = false; this.measure(); this.state();
   }
-  clear() { Object.assign(this, empty()); this.layer = 0; this.broken = null; this.done = []; this.undone = []; this.cache.clear(); }
+  clear() { Object.assign(this, empty()); this.tops = []; void this.under(undefined); this.layer = 0; this.broken = null; this.done = []; this.undone = []; this.cache.clear(); }
+  /** Puts a PDF under the pages. Without it the ink stays, on white paper. */
+  private async under(path: string | undefined) {
+    if (path === this.pdf && (this.back_ || !path)) return; this.pdf = path; this.back_?.close(); this.back_ = null; if (!path) return;
+    try {
+      const doc = await Back.open(this.app, path); if (this.pdf !== path) { void doc.destroy?.(); return; }
+      if (!this.pages.some((g) => g.pdf)) { const had = this.pages, made = await Back.pages(doc); if (this.pdf !== path) return; this.pages = [...made, ...had.filter((g) => g.strokes.length)]; this.tops = []; this.cache.clear(); this.placed = false; this.changed(); }
+      this.back_ = new Back(doc, () => this.id !== null, (n) => { this.pages.forEach((g, i) => { if (g.pdf === n) this.redo(i, [0, 0, W, this.tall(i)]); }); if (this.id === null) this.paint(true); else this.late = true; }); this.measure();
+    } catch (e) { new Notice(`${(e as Error).message}. What you wrote is still here.`, 9000); }
+  }
+  private late = false;
   private changed() { this.state(); if (this.broken !== null) return; if (!this.since) this.since = performance.now(); this.plan(); }
   /** Saves in a pause of the hand: writing the file in the middle of a word costs a picture. After 10 seconds it does not wait any more. */
   private plan() {
@@ -76,7 +87,7 @@ export class PenView extends TextFileView {
     const o = new ResizeObserver(() => this.measure()); o.observe(this.box); this.register(() => o.disconnect());
     this.measure(); this.state();
   }
-  async onClose() { this.end(false); this.unselect(); window.clearTimeout(this.saveLater); window.cancelAnimationFrame(this.frame); window.cancelAnimationFrame(this.glide); window.clearTimeout(this.settle); this.cache.clear(); }
+  async onClose() { this.end(false); this.unselect(); window.clearTimeout(this.saveLater); window.cancelAnimationFrame(this.frame); window.cancelAnimationFrame(this.glide); window.clearTimeout(this.settle); this.cache.clear(); this.back_?.close(); this.back_ = null; this.pdf = undefined; }
   onResize() { this.measure(); }
   private state() {
     const b = this.buttons; if (!b.pen) return; const mark = (k: string, on: boolean) => { b[k].toggleClass("is-on", on); b[k].setAttribute("aria-pressed", String(on)); };
@@ -103,15 +114,17 @@ export class PenView extends TextFileView {
       m.createDiv({ cls: "bp-hint", text: "You write, erase and lasso only on the marked layer." });
     }
     if (key === "more") {
-      title("More"); row("Fit the page", false, () => { this.placed = false; this.measure(); this.shut(); }, "maximize"); row("Finger draws", this.finger, () => { this.finger = !this.finger; redo(); }, "pointer");
+      title("More"); for (const [t, i, f] of this.extra) row(t, false, () => { this.shut(); f(); }, i); row("Fit the page", false, () => { this.placed = false; this.measure(); this.shut(); }, "maximize"); row("Finger draws", this.finger, () => { this.finger = !this.finger; redo(); }, "pointer");
       row("Line ahead: " + ["off", "normal", "strong"][[0, 16, 28].indexOf(this.lead)], this.lead > 0, () => { this.lead = this.lead === 0 ? 16 : this.lead === 16 ? 28 : 0; this.count(); redo(); }, "zap");
       row("Test: add 3000 strokes", false, () => { this.shut(); this.fill(); }, "waves"); row("Numbers", this.panel.isShown(), () => { this.shut(); this.numbers(); }, "activity");
     }
     const top = b.getBoundingClientRect().top - this.contentEl.getBoundingClientRect().top; m.setCssStyles({ top: Math.max(4, Math.min(top, this.contentEl.clientHeight - m.offsetHeight - 4)) + "px" });
   }
+  /** More rows, from the plugin or the web page. */
+  extra: [string, string, () => void][] = [];
   private numbers() { this.panel.toggle(!this.panel.isShown()); this.count(); }
   /** Every page drawn anew. */
-  private again2() { this.unselect(); for (const n of this.cache.keys()) this.redo(n, [0, 0, W, H]); this.paint(true); }
+  private again2() { this.unselect(); for (const n of this.cache.keys()) this.redo(n, [0, 0, W, this.tall(n)]); this.paint(true); }
   private see(l: Layer, on: boolean) { this.layers = this.layers.map((x) => (x.id === l.id ? { id: x.id, name: x.name, ...(on ? {} : { off: 1 as const }) } : x)); this.again2(); this.changed(); }
   private dropLayer(l: Layer) {
     const was = this.layers, now = was.filter((x) => x.id !== l.id), step: Step = this.pages.map((g, page) => ({ page, a: g.strokes, b: g.strokes.filter((s) => (s.l ?? 0) !== l.id) })).filter((c) => c.a.length !== c.b.length); let lost = 0;
@@ -119,8 +132,8 @@ export class PenView extends TextFileView {
     this.layers = now; if (this.layer === l.id) this.layer = now[now.length - 1].id; this.again2(); this.did(step); if (lost) new Notice(`${l.name} is deleted with ${lost} ${lost === 1 ? "stroke" : "strokes"}. Undo brings it back.`, 6000);
   }
   /** Strokes of the layers you see, lowest first, inside r. */
-  private draw(c: CanvasRenderingContext2D, n: number, r: number[]) {
-    sheet(c, this.paper, r); pen(c); const all = this.pages[n].strokes;
+  private draw(c: CanvasRenderingContext2D, n: number, r: number[], fine = false) {
+    const g = this.pages[n]; sheet(c, g.pdf ? "blank" : this.paper, r, this.tall(n)); if (g.pdf) this.back_?.paint(c, g.pdf, this.tall(n), fine); pen(c); const all = g.strokes;
     for (const l of this.layers) if (!l.off) for (const s of all) if ((s.l ?? 0) === l.id && !this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(c, s);
   }
 
@@ -134,24 +147,25 @@ export class PenView extends TextFileView {
     this.look();
   }
   private keep() {
-    const w = W * this.z, h = (this.pages.length * (H + GAP) - GAP) * this.z, m = 12;
+    const w = W * this.z, h = (this.topOf(this.pages.length) - GAP) * this.z, m = 12;
     this.x = w + 2 * m <= this.vw ? (this.vw - w) / 2 : Math.min(m, Math.max(this.vw - w - m, this.x));
     this.y = h + 2 * m <= this.vh ? m : Math.min(m, Math.max(this.vh - h - m, this.y));
   }
   private zoom(by: number, cx: number, cy: number) { const z = Math.min(8, Math.max(0.25, this.z * by)), k = z / this.z; this.x = cx - (cx - this.x) * k; this.y = cy - (cy - this.y) * k; this.z = z; }
-  private topOf(n: number) { return n * (H + GAP); }
-  private pageAt(wy: number) { return Math.max(0, Math.min(this.pages.length - 1, Math.floor((wy + GAP / 2) / (H + GAP)))); }
+  private tall(n: number) { return this.pages[n]?.h ?? H; }
+  private topOf(n: number) { if (this.tops.length !== this.pages.length + 1) { let y = 0; this.tops = [0, ...this.pages.map((g) => (y += (g.h ?? H) + GAP))]; } return this.tops[n]; }
+  private pageAt(wy: number) { let a = 0, b = this.pages.length - 1; while (a < b) { const m = (a + b + 1) >> 1; if (this.topOf(m) - GAP / 2 <= wy) a = m; else b = m - 1; } return a; }
 
   /** Moved or zoomed: pictures at once, sharp lines when it is quiet. */
   private look() {
     this.keep(); if (!this.frame) this.frame = window.requestAnimationFrame(() => { this.frame = 0; this.paint(false); });
     window.clearTimeout(this.settle); this.settle = window.setTimeout(() => { if (this.id === null && !this.hands.size && !this.glide) this.paint(true); else this.look(); }, 140);
   }
-  private want() { return Math.min(this.z * this.dpr, Math.sqrt(MOST / (W * H))); }
+  private want(n: number) { return Math.min(this.z * this.dpr, Math.sqrt(MOST / (W * this.tall(n)))); }
   private picture(n: number, sharp: boolean): Cache {
-    let c = this.cache.get(n); const scale = this.want(); if (c && (!sharp || Math.abs(c.scale - scale) < 0.001)) return c;
-    const cv = c?.cv ?? createEl("canvas"); cv.width = Math.round(W * scale); cv.height = Math.round(H * scale); c = { cv, scale }; this.cache.set(n, c);
-    this.redo(n, [0, 0, W, H]); return c;
+    let c = this.cache.get(n); const scale = this.want(n); if (c && (!sharp || Math.abs(c.scale - scale) < 0.001)) return c;
+    const cv = c?.cv ?? createEl("canvas"); cv.width = Math.round(W * scale); cv.height = Math.round(this.tall(n) * scale); c = { cv, scale }; this.cache.set(n, c);
+    this.redo(n, [0, 0, W, this.tall(n)]); return c;
   }
   /** Draws one part of a page's picture again. */
   private redo(n: number, r: [number, number, number, number]) {
@@ -163,16 +177,24 @@ export class PenView extends TextFileView {
   private paint(sharp: boolean) {
     if (!this.vw || !this.b) return; const c = this.b, d = this.dpr, z = this.z;
     c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = this.around; c.fillRect(0, 0, this.base.width, this.base.height);
-    const a = this.pageAt(-this.y / z), e = this.pageAt((this.vh - this.y) / z), lines = sharp && z * d > this.want() + 0.001;
-    for (const n of [...this.cache.keys()]) if (n < a - 1 || n > e + 1 || !this.pages[n]) { const x = this.cache.get(n)!; x.cv.width = x.cv.height = 0; this.cache.delete(n); }
+    const a = this.pageAt(-this.y / z), e = this.pageAt((this.vh - this.y) / z); if (sharp) this.order(a, e);
+    for (const n of [...this.cache.keys()]) if (n < a || n > e || !this.pages[n]) { const x = this.cache.get(n)!; x.cv.width = x.cv.height = 0; this.cache.delete(n); }
     for (let n = a; n <= e; n++) {
-      const px = this.x * d, py = (this.y + this.topOf(n) * z) * d;
+      const lines = sharp && z * d > this.want(n) + 0.001, hh = this.tall(n), px = this.x * d, py = (this.y + this.topOf(n) * z) * d;
       if (lines) {
-        c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, H); c.clip(); const l = -this.x / z, t = -this.y / z - this.topOf(n); this.draw(c, n, [l, t, l + this.vw / z, t + this.vh / z]);
+        c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, hh); c.clip(); const l = -this.x / z, t = -this.y / z - this.topOf(n); this.draw(c, n, [l, t, l + this.vw / z, t + this.vh / z], true);
         c.restore();
-      } else { const p = this.picture(n, sharp); c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(H * z * d)); }
+      } else { const p = this.picture(n, sharp); c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(hh * z * d)); }
     }
-    this.placeSel(); if (this.now && !this.now.k && !this.snap) { c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c, this.now); pieces(c, this.now, 1, count(this.now)); c.restore(); }
+    this.placeSel(); if (this.now && !this.now.k && !this.snap) { c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, this.tall(this.on)); c.clip(); pen(c, this.now); pieces(c, this.now, 1, count(this.now)); c.restore(); }
+  }
+  /** What the PDF has to draw: pages on the screen, the part you zoomed into, then the next page. */
+  private order(a: number, e: number) {
+    const b = this.back_; if (!b) return; const jobs: { n: number; scale: number; part: [number, number, number, number] | null }[] = [], keep = new Set<number>(), k = this.z * this.dpr;
+    for (let n = a; n <= e; n++) { const g = this.pages[n]; if (!g.pdf) continue; keep.add(g.pdf); jobs.push({ n: g.pdf, scale: this.want(n), part: null }); }
+    const m = this.pageAt((this.vh / 2 - this.y) / this.z), g = this.pages[m]; // sharp for the page in the middle
+    if (g.pdf && k > this.want(m) + 0.001) { const on = (v: number) => Math.round(v * k) / k, t = -this.y / this.z - this.topOf(m), r: [number, number, number, number] = [on(Math.max(0, -this.x / this.z)), on(Math.max(0, t)), on(Math.min(W, (this.vw - this.x) / this.z)), on(Math.min(this.tall(m), t + this.vh / this.z))]; if (r[2] > r[0] && r[3] > r[1]) jobs.push({ n: g.pdf, scale: k, part: r }); }
+    const next = this.pages[e + 1]; if (next?.pdf) { keep.add(next.pdf); jobs.push({ n: next.pdf, scale: this.want(e + 1), part: null }); } b.need(jobs, keep);
   }
   private get around() { return getComputedStyle(document.body).getPropertyValue("color-scheme") === "dark" || document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9"; }
   private aim(c: CanvasRenderingContext2D, n: number) { const k = this.z * this.dpr; c.setTransform(k, 0, 0, k, this.x * this.dpr, (this.y + this.topOf(n) * this.z) * this.dpr); }
@@ -186,7 +208,7 @@ export class PenView extends TextFileView {
   }
   private tip(ahead: number[]) {
     const s = this.now!, k = this.z * this.dpr, n = s.p.length; this.wipe(); if (!n) return;
-    if (s.k || this.snap) { const g = this.l, oy = (this.y + this.topOf(this.on) * this.z) * this.dpr, ox = this.x * this.dpr; g.save(); this.aim(g, this.on); g.beginPath(); g.rect(0, 0, W, H); g.clip(); if (s.k) band(g, s); else { pen(g, s); whole(g, s); } g.restore(); this.spot([s.box[0] * k + ox, s.box[2] * k + ox], [s.box[1] * k + oy, s.box[3] * k + oy], 4); return; } const c = this.l; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c, s); tail(c, s, ahead); c.restore();
+    if (s.k || this.snap) { const g = this.l, oy = (this.y + this.topOf(this.on) * this.z) * this.dpr, ox = this.x * this.dpr; g.save(); this.aim(g, this.on); g.beginPath(); g.rect(0, 0, W, this.tall(this.on)); g.clip(); if (s.k) band(g, s); else { pen(g, s); whole(g, s); } g.restore(); this.spot([s.box[0] * k + ox, s.box[2] * k + ox], [s.box[1] * k + oy, s.box[3] * k + oy], 4); return; } const c = this.l; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, this.tall(this.on)); c.clip(); pen(c, s); tail(c, s, ahead); c.restore();
     const xs = [s.p[n - 3]], ys = [s.p[n - 2]]; if (n > 3) { xs.push(s.p[n - 6]); ys.push(s.p[n - 5]); } for (let i = 0; i < ahead.length; i += 2) { xs.push(ahead[i]); ys.push(ahead[i + 1]); }
     const oy = (this.y + this.topOf(this.on) * this.z) * this.dpr; this.spot(xs.map((x) => x * k + this.x * this.dpr), ys.map((y) => y * k + oy), s.w * k + 4);
   }
@@ -221,7 +243,7 @@ export class PenView extends TextFileView {
   }
   private start = 0; private beat = 0;
   /** Looks for frames that came late while writing. */
-  private watch() { window.requestAnimationFrame((t) => { if (!this.now) return; if (this.frames++ && t - this.beat > 25) this.slow++; if (t > this.beat) { this.gaps.push(t - this.beat); if (this.gaps.length > 2000) this.gaps.splice(0, 1000); } this.beat = t; this.watch(); }); }
+  private watch() { window.requestAnimationFrame((t) => { if (!this.now) return; const by = (this.byWidth[this.now.w] ??= [0, 0]); by[1]++; if (this.frames++ && t - this.beat > 25) { this.slow++; by[0]++; } if (t > this.beat) { this.gaps.push(t - this.beat); if (this.gaps.length > 2000) this.gaps.splice(0, 1000); } this.beat = t; this.watch(); }); }
   private hold(e: PointerEvent) { try { this.live.setPointerCapture(e.pointerId); } catch { /* already gone */ } }
   private press(e: PointerEvent) { return e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5; }
   private move(e: PointerEvent) {
@@ -237,10 +259,10 @@ export class PenView extends TextFileView {
     let s = this.now; if (!s) return; let more = false;
     if (this.snap) { if (this.snap === "line") { const [x, y] = this.at(e); this.now = even(s, [[s.p[0], s.p[1]], [x, y]]); this.tip([]); } return; }
     if (Math.hypot(e.clientX - this.rest[0], e.clientY - this.rest[1]) > 4) { this.rest = [e.clientX, e.clientY]; this.wait(); }
-    for (const q of list) { const [x, y] = this.at(q); more = put(s, x, y, this.press(q), 0.35 / this.z) || more; }
-    if (more && !s.k) { const c = this.b; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c, s); pieces(c, s, this.drawn, count(s)); c.restore(); this.drawn = count(s); }
+    for (const q of list) { const [x, y] = this.at(q); more = put(s, x, y, this.press(q), Math.max(0.35 / this.z, s.w * 0.14)) || more; }
+    if (more && !s.k) { const c = this.b; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, this.tall(this.on)); c.clip(); pen(c, s); pieces(c, s, this.drawn, count(s)); c.restore(); this.drawn = count(s); }
     for (const q of list) { const [x, y] = this.at(q); this.way.push([x, y, q.timeStamp]); } if (this.way.length > 40) this.way.splice(0, 20);
-    this.tip(expect(this.way, this.lead)); this.time(e, t, list.length);
+    const end = this.way[this.way.length - 1]; this.tip([end[0], end[1], ...expect(this.way, this.lead)]); this.time(e, t, list.length);
   }
   private time(e: PointerEvent, t: number, _n: number) { const end = performance.now(), l = end - e.timeStamp; this.cost.push(end - t); if (l >= 0 && l < 1000) this.lag.push(l); if (this.cost.length > 4000) { this.cost.splice(0, 2000); this.lag.splice(0, 2000); } }
   private up(e: PointerEvent, cancelled: boolean) {
@@ -252,14 +274,16 @@ export class PenView extends TextFileView {
   private end(user: boolean) {
     const s = this.now, r = this.rubbing, n = this.on, o = this.loop, snap = this.snap; window.clearTimeout(this.still); this.snap = null; this.id = null; this.now = null; this.rubbing = null; this.loop = null; if (this.l) this.wipe();
     if (r) { if (r !== this.pages[n].strokes) this.did([{ page: n, a: r, b: this.pages[n].strokes }]); return; } if (o) { if (user) this.select(n, o); return; } if (!s?.p.length) return;
-    const was = this.pages[n].strokes; this.pages[n].strokes = [...was, s]; const c = this.b; c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c, s); if (s.k || snap) whole(c, s); else tail(c, s); c.restore();
+    const was = this.pages[n].strokes; this.pages[n].strokes = [...was, s]; const c = this.b; c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, this.tall(this.on)); c.clip(); pen(c, s); if (s.k || snap) whole(c, s); else tail(c, s); c.restore();
     const under = this.layers.slice(this.layers.findIndex((l) => l.id === (s.l ?? 0)) + 1).some((l) => !l.off);
     const p = this.cache.get(n); if (p) { const g = p.cv.getContext("2d", { alpha: false })!; g.setTransform(p.scale, 0, 0, p.scale, 0, 0); pen(g); whole(g, s); }
     if (under) this.fresh(n, s.box); // it lies beneath other layers
     const ms = performance.now() - this.start; if (user && ms > 150) this.rate.push((this.seen / ms) * 1000);
-    if (n === this.pages.length - 1) { this.pages.push({ strokes: [] }); this.look(); }
+    if (n === this.pages.length - 1) { this.grow(); this.look(); } if (this.late) { this.late = false; this.look(); }
     this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
   }
+  /** Always one empty page at the end, except after the last page of a PDF. */
+  private grow() { if (!this.pages[this.pages.length - 1].pdf) this.pages.push({ strokes: [] }); }
   private did(s: Step) { this.done.push(s); if (this.done.length > 300) this.done.shift(); this.undone = []; this.changed(); this.count(); }
 
   private drag(e: PointerEvent) {
@@ -326,10 +350,10 @@ export class PenView extends TextFileView {
     const s = this.sel; if (!s || !this.lifted) return; const { dx, dy, size, box, page } = s; this.lifted = null;
     if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(size - 1) < 0.01) { s.dx = s.dy = 0; s.size = 1; s.el.querySelector("canvas")?.remove(); this.fresh(page, box); return; }
     // Dropped on the page under its middle, and never outside the paper.
-    const w = (box[2] - box[0]) * size, h = (box[3] - box[1]) * size, top = this.topOf(page) + box[1] + dy, to = this.pageAt(top + h / 2), x0 = Math.max(Math.min(0, W - w), Math.min(Math.max(0, W - w), box[0] + dx)), y0 = Math.max(Math.min(0, H - h), Math.min(Math.max(0, H - h), top - this.topOf(to)));
+    const w = (box[2] - box[0]) * size, h = (box[3] - box[1]) * size, top = this.topOf(page) + box[1] + dy, to = this.pageAt(top + h / 2), x0 = Math.max(Math.min(0, W - w), Math.min(Math.max(0, W - w), box[0] + dx)), y0 = Math.max(Math.min(0, this.tall(to) - h), Math.min(Math.max(0, this.tall(to) - h), top - this.topOf(to)));
     const made = s.list.map((q) => shift(q, (x, y) => [x0 + (x - box[0]) * size, y0 + (y - box[1]) * size], size)), out = new Set(s.list), a = this.pages[page].strokes, step: Step = [];
     if (to === page) { const at = new Map(s.list.map((q, i) => [q, made[i]])); this.pages[page].strokes = a.map((q) => at.get(q) ?? q); step.push({ page, a, b: this.pages[page].strokes }); }
-    else { const c = this.pages[to].strokes; this.pages[page].strokes = a.filter((q) => !out.has(q)); this.pages[to].strokes = [...c, ...made]; step.push({ page, a, b: this.pages[page].strokes }, { page: to, a: c, b: this.pages[to].strokes }); if (to === this.pages.length - 1) this.pages.push({ strokes: [] }); }
+    else { const c = this.pages[to].strokes; this.pages[page].strokes = a.filter((q) => !out.has(q)); this.pages[to].strokes = [...c, ...made]; step.push({ page, a, b: this.pages[page].strokes }, { page: to, a: c, b: this.pages[to].strokes }); if (to === this.pages.length - 1) this.grow(); }
     this.redo(page, box); this.redo(to, around(made)); this.paint(true); this.did(step); this.hold2(to, made);
   }
   private placeSel() {
@@ -342,16 +366,16 @@ export class PenView extends TextFileView {
   private fill() {
     if (this.broken !== null) return; this.unselect(); const n = this.pageAt((this.vh / 2 - this.y) / this.z), was = this.pages[n].strokes, add: Stroke[] = [];
     for (let i = 0; i < 3000; i++) { const s = fresh(2, { l: this.layer }), x = 50 + (i % 60) * 15, y = 60 + Math.floor(i / 60) * 26, q = i * 1.7; for (let k = 0; k < 24; k++) put(s, x + k * 0.5 + Math.sin(k * 0.9 + q) * 3, y + Math.cos(k * 0.7 + q) * 7, 0.4 + 0.3 * Math.sin(k / 4), 0); add.push(s); }
-    this.pages[n].strokes = [...was, ...add]; if (n === this.pages.length - 1) this.pages.push({ strokes: [] }); this.redo(n, [0, 0, W, H]); this.paint(true); this.did([{ page: n, a: was, b: this.pages[n].strokes }]); new Notice("3000 strokes added. Now write on this page: does it still feel the same? Undo takes them away.", 8000);
+    this.pages[n].strokes = [...was, ...add]; if (n === this.pages.length - 1) this.grow(); this.redo(n, [0, 0, W, this.tall(n)]); this.paint(true); this.did([{ page: n, a: was, b: this.pages[n].strokes }]); new Notice("3000 strokes added. Now write on this page: does it still feel the same? Undo takes them away.", 8000);
   }
   private report(): string[] {
     const q = (l: number[], p: number) => (l.length ? [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))].toFixed(1) : "-"), has = (k: string) => (k in PointerEvent.prototype ? "yes" : "no");
     return [`Base Pen test ${this.app && (this.app as any).plugins?.manifests?.[VIEW]?.version}`, `Drawn with: ${this.kind || "-"}`, `Points in a second: ${q(this.rate, 0.5)}`, `Pen to screen, usual: ${q(this.lag, 0.5)} ms`, `Pen to screen, slowest 5%: ${q(this.lag, 0.95)} ms`, `Drawing, slowest 5%: ${q(this.cost, 0.95)} ms`,
-      `Pictures in a second: ${this.gaps.length ? Math.round(1000 / Number(q(this.gaps, 0.5))) : "-"}`, `Line ahead: ${this.lead} ms`, `Late frames: ${this.slow} of ${this.frames}`, `Hand touches ignored: ${this.palms}`, `Strokes broken off: ${this.cut}`, `Strokes on all pages: ${this.pages.reduce((n, g) => n + g.strokes.length, 0)}`, `In between points: ${has("getCoalescedEvents")}, expected points: ${has("getPredictedEvents")}`, `Screen: ${Math.round(this.vw)} x ${Math.round(this.vh)}, ${this.dpr}x${Platform.isMobile ? ", mobile" : ""}`];
+      `Pictures in a second: ${this.gaps.length ? Math.round(1000 / Number(q(this.gaps, 0.5))) : "-"}`, `Line ahead: ${this.lead} ms`, `Late frames: ${this.slow} of ${this.frames}`, `Late by width: ${Object.entries(this.byWidth).map(([w, [a, b]]) => `${w}: ${a}/${b}`).join(", ") || "-"}`, `Hand touches ignored: ${this.palms}`, `Strokes broken off: ${this.cut}`, `Strokes on all pages: ${this.pages.reduce((n, g) => n + g.strokes.length, 0)}`, `In between points: ${has("getCoalescedEvents")}, expected points: ${has("getPredictedEvents")}`, `Screen: ${Math.round(this.vw)} x ${Math.round(this.vh)}, ${this.dpr}x${Platform.isMobile ? ", mobile" : ""}`];
   }
   private count() {
     if (!this.panel?.isShown()) return; const el = this.panel, t = this.report(); el.empty(); for (const x of t) el.createDiv({ text: x });
     const f = el.createDiv({ cls: "bp-foot" }); f.createEl("button", { text: "Copy" }).onclick = () => void navigator.clipboard.writeText(t.join("\n")).then(() => new Notice("Copied."), () => new Notice("Copying is not allowed here."));
-    f.createEl("button", { text: "Start again" }).onclick = () => { this.lag = []; this.cost = []; this.rate = []; this.gaps = []; this.slow = this.frames = this.palms = this.cut = 0; this.count(); };
+    f.createEl("button", { text: "Start again" }).onclick = () => { this.lag = []; this.cost = []; this.rate = []; this.gaps = []; this.byWidth = {}; this.slow = this.frames = this.palms = this.cut = 0; this.count(); };
   }
 }

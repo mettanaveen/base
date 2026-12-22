@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Pen test</title>
-<meta name="claude:search" content="A full-screen handwriting page for trying a stylus: pen with pressure, highlighter, two erasers, lasso, layers, clean shapes, lined and squared paper, undo, palm rejection, pinch zoom. A button fills the page with 3000 strokes, and a panel shows how fast the pen reaches the screen. White paper with a narrow black and white tool bar, like a small notebook app.">
+<meta name="claude:search" content="A full-screen handwriting page for trying a stylus: pen with pressure, highlighter, two erasers, lasso, layers, clean shapes, lined and squared paper, writing on a PDF, undo, palm rejection, pinch zoom. A button fills the page with 3000 strokes, and a panel shows how fast the pen reaches the screen. White paper with a narrow black and white tool bar, like a small notebook app.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
 :root{color-scheme:light dark;--background-primary:light-dark(#fff,#1b1b1b);--text-normal:light-dark(#111,#eee);--background-modifier-border:light-dark(#d5d5d5,#3a3a3a);--on:light-dark(#fff,#111)}
@@ -37,10 +37,27 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
 
 .bp .bp-bar button.is-on,.bp .bp-menu button.is-on{background:var(--text-normal);color:var(--on)}
 </style></head><body>
-<header><h1>Pen test</h1>Tap a tool again for its options. Hold the pen still at the end of a line or circle to make it clean.</header>
+<header><h1>Pen test</h1>New: write on a PDF. Tap the three dots, then Write on a PDF. The PDF stays on this device.</header>
 <main id="pen"></main>
 <script>"use strict";
 (() => {
+  var __defProp = Object.defineProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+
+  // web/obsidian.ts
+  var obsidian_exports = {};
+  __export(obsidian_exports, {
+    Notice: () => Notice,
+    Platform: () => Platform,
+    TextFileView: () => TextFileView,
+    books: () => books,
+    loadPdfJs: () => loadPdfJs,
+    setIcon: () => setIcon
+  });
+
   // web/icons.json
   var icons_default = {
     "pen-line": '<path d="M12 20h9" /> <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" />',
@@ -63,7 +80,8 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     ellipsis: '<circle cx="12" cy="12" r="1" /> <circle cx="19" cy="12" r="1" /> <circle cx="5" cy="12" r="1" />',
     eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /> <circle cx="12" cy="12" r="3" />',
     "eye-off": '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" /> <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" /> <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" /> <path d="m2 2 20 20" />',
-    plus: '<path d="M5 12h14" /> <path d="M12 5v14" />'
+    plus: '<path d="M5 12h14" /> <path d="M12 5v14" />',
+    "file-text": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /> <path d="M14 2v4a2 2 0 0 0 2 2h4" /> <path d="M10 9H8" /> <path d="M16 13H8" /> <path d="M16 17H8" />'
   };
 
   // web/obsidian.ts
@@ -129,13 +147,33 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     }
   };
   var KEY = "base-pen-test";
-  var TextFileView = class {
+  var books = /* @__PURE__ */ new Map();
+  async function loadPdfJs() {
+    const w = window;
+    if (!w.pdfjsLib) await new Promise((ok, no) => {
+      const s = document.createElement("script");
+      s.src = "pdf.min.js";
+      s.onload = () => ok();
+      s.onerror = () => no(new Error("The PDF reader could not be loaded"));
+      document.head.appendChild(s);
+    });
+    if (!w.pdfjsLib.GlobalWorkerOptions.workerSrc) {
+      try {
+        w.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([await (await fetch("pdf.worker.min.js")).text()], { type: "text/javascript" }));
+      } catch {
+        w.pdfjsLib.GlobalWorkerOptions.workerSrc = "pdf.worker.min.js";
+      }
+    }
+    return w.pdfjsLib;
+  }
+  var TextFileView = class _TextFileView {
     constructor(..._a) {
       this.contentEl = document.getElementById("pen");
       this.file = {};
-      this.app = { plugins: { manifests: { "base-pen-test": { version: "0.3.0, web page" } } } };
+      this.app = { vault: { getFileByPath: (p) => books.has(p) ? { path: p } : null, readBinary: async (f) => books.get(f.path).slice(0) }, plugins: { manifests: { "base-pen-test": { version: "0.4.0, web page" } } } };
       this.scope = null;
       this._later = 0;
+      this._key = KEY;
     }
     registerDomEvent(e, t, f, o) {
       e.addEventListener(t, f, o);
@@ -148,13 +186,17 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     }
     async save() {
       try {
-        localStorage.setItem(KEY, this.getViewData());
+        localStorage.setItem(this._key, this.getViewData());
       } catch {
       }
     }
-    static load() {
+    use(key) {
+      this._key = KEY + key;
+      return _TextFileView.load(this._key);
+    }
+    static load(k = KEY) {
       try {
-        return localStorage.getItem(KEY) ?? "";
+        return localStorage.getItem(k) ?? "";
       } catch {
         return "";
       }
@@ -166,13 +208,16 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
   var W = 1e3;
   var H = 1414;
   var GAP = 24;
-  var wide = (s, i) => s.w * (0.35 + 1.15 * s.p[i * 3 + 2]);
+  var wide = (s, i) => {
+    const x = Math.min(0.3, Math.max(0, s.w - 3) * 0.06);
+    return s.w * (0.35 + x + (1.15 - 2 * x) * s.p[i * 3 + 2]);
+  };
   var count = (s) => s.p.length / 3;
   function put(s, x, y, force, least) {
     const n = s.p.length;
     if (n) {
       if (Math.hypot(x - s.p[n - 3], y - s.p[n - 2]) < least) return false;
-      force = s.p[n - 1] + (force - s.p[n - 1]) * 0.4;
+      force = s.p[n - 1] + (force - s.p[n - 1]) * (s.w > 3 ? 0.65 : 0.4);
     }
     s.p.push(Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(force * 1e3) / 1e3);
     const r = s.w, b = s.box;
@@ -248,11 +293,11 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     c.strokeStyle = c.fillStyle = s?.c ?? INK;
   }
   var STEP = 40;
-  function sheet(c, kind, r) {
+  function sheet(c, kind, r, H2) {
     c.fillStyle = "#fff";
-    c.fillRect(0, 0, W, H);
+    c.fillRect(0, 0, W, H2);
     if (kind === "blank") return;
-    const a = Math.max(1, Math.floor(r[1] / STEP)), b = Math.min(Math.ceil(H / STEP) - 1, Math.ceil(r[3] / STEP)), l = Math.max(1, Math.floor(r[0] / STEP)), m = Math.min(W / STEP - 1, Math.ceil(r[2] / STEP));
+    const a = Math.max(1, Math.floor(r[1] / STEP)), b = Math.min(Math.ceil(H2 / STEP) - 1, Math.ceil(r[3] / STEP)), l = Math.max(1, Math.floor(r[0] / STEP)), m = Math.min(W / STEP - 1, Math.ceil(r[2] / STEP));
     if (kind === "dotted") {
       c.fillStyle = "#b5b5b5";
       for (let y = a; y <= b; y++) for (let x = l; x <= m; x++) c.fillRect(x * STEP - 1, y * STEP - 1, 2, 2);
@@ -267,7 +312,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     }
     if (kind === "squared") for (let x = l; x <= m; x++) {
       c.moveTo(x * STEP, 0);
-      c.lineTo(x * STEP, H);
+      c.lineTo(x * STEP, H2);
     }
     c.stroke();
   }
@@ -290,15 +335,15 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     const side = (x, y, u, v2, s, t) => (u - x) * (t - y) - (v2 - y) * (s - x);
     return side(a, b, c, d, e, f) * side(a, b, c, d, g, h) < 0 && side(e, f, g, h, a, b) * side(e, f, g, h, c, d) < 0;
   }
-  var write = (d) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},"pages":[${d.pages.map((g) => `
-[${g.strokes.map((s) => s.text ?? (s.text = `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}
+  var write = (d) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},${d.pdf ? `"pdf":${JSON.stringify(d.pdf)},` : ""}"pages":[${d.pages.map((g) => `
+${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.map((s) => s.text ?? (s.text = `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]${g.h || g.pdf ? "}" : ""}`).join(",")}
 ]}
 `;
   function read(text) {
     if (!text.trim()) return empty();
     const d = JSON.parse(text);
     if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
-    const pages = d.pages.map((g) => ({ strokes: g.map((x) => {
+    const pages = d.pages.map((g) => ({ ...g.h > 0 ? { h: g.h } : {}, ...g.pdf > 0 ? { pdf: g.pdf } : {}, strokes: (Array.isArray(g) ? g : g.s).map((x) => {
       if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n) => typeof n !== "number")) throw new Error("a stroke is damaged");
       const s = fresh(x.w, { k: x.k === 1 ? 1 : void 0, c: /^#[0-9a-f]{3,6}$/i.test(x.c) ? x.c : void 0, l: Number.isInteger(x.l) ? x.l : void 0 });
       s.p = x.p;
@@ -314,7 +359,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     const layers = (Array.isArray(d.layers) ? d.layers : []).filter((l) => Number.isInteger(l?.id)).map((l) => ({ id: l.id, name: String(l.name ?? "Layer"), ...l.off ? { off: 1 } : {} }));
     if (!layers.length) layers.push({ id: 0, name: "Layer 1" });
     for (const g of pages) for (const s of g.strokes) if (!layers.some((l) => l.id === (s.l ?? 0))) layers.push({ id: s.l ?? 0, name: "Layer " + (layers.length + 1) });
-    return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted"].includes(d.paper) ? d.paper : "blank" };
+    return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted"].includes(d.paper) ? d.paper : "blank", ...typeof d.pdf === "string" && d.pdf ? { pdf: d.pdf } : {} };
   }
   function expect(l, ms) {
     const n = l.length;
@@ -444,7 +489,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     }), all = [[round, "o"], [off(edge(box)), "b"], [off(edge(tri)), "t"]], best = all.sort((u, v2) => u[0] - v2[0])[0];
     if (best[0] > 0.05) return null;
     if (best[1] === "o") {
-      const same = Math.abs(w - h) < 0.12 * Math.max(w, h), rx = same ? (w + h) / 4 : w / 2, ry = same ? (w + h) / 4 : h / 2;
+      const same2 = Math.abs(w - h) < 0.12 * Math.max(w, h), rx = same2 ? (w + h) / 4 : w / 2, ry = same2 ? (w + h) / 4 : h / 2;
       return { line: false, pts: Array.from({ length: 73 }, (_, i) => [cx + rx * Math.cos(i / 36 * Math.PI), cy + ry * Math.sin(i / 36 * Math.PI)]) };
     }
     const k = best[1] === "b" ? box : tri;
@@ -463,9 +508,117 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     return s;
   }
 
+  // src/pdf.ts
+  var Back = class {
+    /** writing: nothing is started while the pen is down. ready: page n has a better picture now. */
+    constructor(doc, writing, ready) {
+      this.doc = doc;
+      this.writing = writing;
+      this.ready = ready;
+      this.pics = /* @__PURE__ */ new Map();
+      this.part = null;
+      this.want = [];
+      this.busy = null;
+      this.gone = false;
+    }
+    static async open(app, path) {
+      const f = app.vault.getFileByPath(path);
+      if (!f) throw new Error(`The PDF "${path}" is not here`);
+      const lib = await loadPdfJs();
+      return lib.getDocument({ data: new Uint8Array(await app.vault.readBinary(f)) }).promise;
+    }
+    static async pages(doc) {
+      const out = [];
+      for (let i = 1; i <= doc.numPages; i += 24) out.push(...await Promise.all(Array.from({ length: Math.min(24, doc.numPages - i + 1) }, async (_, k) => {
+        const v2 = (await doc.getPage(i + k)).getViewport({ scale: 1 });
+        return { strokes: [], h: Math.round(W * v2.height / v2.width), pdf: i + k };
+      })));
+      return out;
+    }
+    get count() {
+      return this.doc.numPages;
+    }
+    /** Draws what there is now. */
+    paint(c, n, h, fine) {
+      const p = this.pics.get(n);
+      if (p) c.drawImage(p.cv, 0, 0, W, h);
+      const q = this.part;
+      if (fine && q?.n === n) c.drawImage(q.cv, q.r[0], q.r[1], q.r[2] - q.r[0], q.r[3] - q.r[1]);
+    }
+    /** What the screen shows now, most needed first. The rest is let go. */
+    need(jobs, keep2) {
+      for (const [n, p] of this.pics) if (!keep2.has(n)) {
+        p.cv.width = p.cv.height = 0;
+        this.pics.delete(n);
+      }
+      if (this.part && !jobs.some((j) => j.part && j.n === this.part.n)) {
+        this.part.cv.width = this.part.cv.height = 0;
+        this.part = null;
+      }
+      this.want = jobs.filter((j) => !this.has(j));
+      if (this.busy && !jobs.some((j) => same(j, this.busy.job))) this.busy.stop();
+      void this.next();
+    }
+    has(j) {
+      const q = j.part ? this.part : this.pics.get(j.n);
+      return !!q && Math.abs(q.scale - j.scale) < 1e-3 && (!j.part || this.part.n === j.n && j.part.every((v2, i) => Math.abs(v2 - this.part.r[i]) < 0.01));
+    }
+    async next() {
+      if (this.busy || this.gone) return;
+      if (this.writing()) {
+        if (this.want.length) window.setTimeout(() => void this.next(), 250);
+        return;
+      }
+      const j = this.want.shift();
+      if (!j) return;
+      let task = null, off = false;
+      this.busy = { job: j, stop: () => {
+        off = true;
+        task?.cancel();
+      } };
+      const cv = createEl("canvas");
+      try {
+        const page = await this.doc.getPage(j.n);
+        if (off) return;
+        const one = page.getViewport({ scale: 1 }), v2 = page.getViewport({ scale: j.scale * W / one.width }), r = j.part, x = r ? Math.round(r[0] * j.scale) : 0, y = r ? Math.round(r[1] * j.scale) : 0;
+        cv.width = r ? Math.round((r[2] - r[0]) * j.scale) : Math.round(v2.width);
+        cv.height = r ? Math.round((r[3] - r[1]) * j.scale) : Math.round(v2.height);
+        if (!cv.width || !cv.height) return;
+        const c = cv.getContext("2d", { alpha: false });
+        c.fillStyle = "#fff";
+        c.fillRect(0, 0, cv.width, cv.height);
+        task = page.render({ canvasContext: c, viewport: v2, transform: r ? [1, 0, 0, 1, -x, -y] : void 0 });
+        await task.promise;
+        if (off || this.gone) return;
+        if (r) {
+          if (this.part) this.part.cv.width = 0;
+          this.part = { cv, scale: j.scale, n: j.n, r };
+        } else {
+          const o = this.pics.get(j.n);
+          if (o) o.cv.width = 0;
+          this.pics.set(j.n, { cv, scale: j.scale });
+        }
+        this.ready(j.n);
+      } catch (e) {
+        if (!off && e?.name !== "RenderingCancelledException") console.error("Base Pen: PDF page", j.n, e);
+      } finally {
+        this.busy = null;
+        void this.next();
+      }
+    }
+    close() {
+      this.gone = true;
+      this.busy?.stop();
+      for (const p of this.pics.values()) p.cv.width = 0;
+      this.pics.clear();
+      void this.doc.destroy?.();
+    }
+  };
+  var same = (a, b) => a.n === b.n && Math.abs(a.scale - b.scale) < 1e-3 && String(a.part) === String(b.part);
+
   // src/view.ts
   var VIEW = "base-pen-test";
-  var MOST = 9e6;
+  var MOST = 105e5;
   var ERASER = 9;
   var INKS = [["Black", INK], ["Grey", "#8a8a8a"], ["Blue", "#1f4fd8"], ["Red", "#c8281e"], ["Green", "#1d7a3a"]];
   var MARKS = [["Yellow", YELLOW], ["Grey", "#d2d2d2"], ["Pink", "#ffb3cf"], ["Blue", "#a9d6ff"], ["Green", "#b9ecae"]];
@@ -493,6 +646,8 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       this.mark = YELLOW;
       this.layers = empty().layers;
       this.paper = "blank";
+      this.back_ = null;
+      this.tops = [];
       this.layer = 0;
       this.menuEl = null;
       this.menuOf = "";
@@ -532,6 +687,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       this.cost = [];
       this.rate = [];
       this.gaps = [];
+      this.byWidth = {};
       this.slow = 0;
       this.frames = 0;
       this.palms = 0;
@@ -539,6 +695,9 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       this.seen = 0;
       this.kind = "";
       this.buttons = {};
+      this.late = false;
+      /** More rows, from the plugin or the web page. */
+      this.extra = [];
       this.start = 0;
       this.beat = 0;
       // ---- lasso ----
@@ -555,7 +714,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     }
     // ---- file ----
     getViewData() {
-      return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper });
+      return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper, pdf: this.pdf });
     }
     setViewData(data, clear) {
       this.end(false);
@@ -568,6 +727,8 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         this.layers = d.layers;
         this.paper = d.paper;
         this.broken = null;
+        this.tops = [];
+        void this.under(d.pdf);
         if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id;
       } catch (e) {
         this.broken = data;
@@ -583,11 +744,47 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     }
     clear() {
       Object.assign(this, empty());
+      this.tops = [];
+      void this.under(void 0);
       this.layer = 0;
       this.broken = null;
       this.done = [];
       this.undone = [];
       this.cache.clear();
+    }
+    /** Puts a PDF under the pages. Without it the ink stays, on white paper. */
+    async under(path) {
+      if (path === this.pdf && (this.back_ || !path)) return;
+      this.pdf = path;
+      this.back_?.close();
+      this.back_ = null;
+      if (!path) return;
+      try {
+        const doc = await Back.open(this.app, path);
+        if (this.pdf !== path) {
+          void doc.destroy?.();
+          return;
+        }
+        if (!this.pages.some((g) => g.pdf)) {
+          const had = this.pages, made = await Back.pages(doc);
+          if (this.pdf !== path) return;
+          this.pages = [...made, ...had.filter((g) => g.strokes.length)];
+          this.tops = [];
+          this.cache.clear();
+          this.placed = false;
+          this.changed();
+        }
+        this.back_ = new Back(doc, () => this.id !== null, (n) => {
+          this.pages.forEach((g, i) => {
+            if (g.pdf === n) this.redo(i, [0, 0, W, this.tall(i)]);
+          });
+          if (this.id === null) this.paint(true);
+          else this.late = true;
+        });
+        this.measure();
+      } catch (e) {
+        new Notice(`${e.message}. What you wrote is still here.`, 9e3);
+      }
     }
     changed() {
       this.state();
@@ -624,10 +821,10 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         return this.buttons[key] = b;
       };
       const use = (key, t) => () => {
-        const same = this.tool === t();
+        const same2 = this.tool === t();
         this.tool = t();
         this.unselect();
-        if (same) this.menu(key);
+        if (same2) this.menu(key);
         else this.shut();
         this.state();
       };
@@ -700,6 +897,9 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       window.cancelAnimationFrame(this.glide);
       window.clearTimeout(this.settle);
       this.cache.clear();
+      this.back_?.close();
+      this.back_ = null;
+      this.pdf = void 0;
     }
     onResize() {
       this.measure();
@@ -829,6 +1029,10 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       }
       if (key === "more") {
         title("More");
+        for (const [t, i, f] of this.extra) row(t, false, () => {
+          this.shut();
+          f();
+        }, i);
         row("Fit the page", false, () => {
           this.placed = false;
           this.measure();
@@ -862,7 +1066,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     /** Every page drawn anew. */
     again2() {
       this.unselect();
-      for (const n of this.cache.keys()) this.redo(n, [0, 0, W, H]);
+      for (const n of this.cache.keys()) this.redo(n, [0, 0, W, this.tall(n)]);
       this.paint(true);
     }
     see(l, on) {
@@ -886,10 +1090,12 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       if (lost) new Notice(`${l.name} is deleted with ${lost} ${lost === 1 ? "stroke" : "strokes"}. Undo brings it back.`, 6e3);
     }
     /** Strokes of the layers you see, lowest first, inside r. */
-    draw(c, n, r) {
-      sheet(c, this.paper, r);
+    draw(c, n, r, fine = false) {
+      const g = this.pages[n];
+      sheet(c, g.pdf ? "blank" : this.paper, r, this.tall(n));
+      if (g.pdf) this.back_?.paint(c, g.pdf, this.tall(n), fine);
       pen(c);
-      const all = this.pages[n].strokes;
+      const all = g.strokes;
       for (const l of this.layers) if (!l.off) {
         for (const s of all) if ((s.l ?? 0) === l.id && !this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(c, s);
       }
@@ -920,7 +1126,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       this.look();
     }
     keep() {
-      const w = W * this.z, h = (this.pages.length * (H + GAP) - GAP) * this.z, m = 12;
+      const w = W * this.z, h = (this.topOf(this.pages.length) - GAP) * this.z, m = 12;
       this.x = w + 2 * m <= this.vw ? (this.vw - w) / 2 : Math.min(m, Math.max(this.vw - w - m, this.x));
       this.y = h + 2 * m <= this.vh ? m : Math.min(m, Math.max(this.vh - h - m, this.y));
     }
@@ -930,11 +1136,24 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       this.y = cy - (cy - this.y) * k;
       this.z = z;
     }
+    tall(n) {
+      return this.pages[n]?.h ?? H;
+    }
     topOf(n) {
-      return n * (H + GAP);
+      if (this.tops.length !== this.pages.length + 1) {
+        let y = 0;
+        this.tops = [0, ...this.pages.map((g) => y += (g.h ?? H) + GAP)];
+      }
+      return this.tops[n];
     }
     pageAt(wy) {
-      return Math.max(0, Math.min(this.pages.length - 1, Math.floor((wy + GAP / 2) / (H + GAP))));
+      let a = 0, b = this.pages.length - 1;
+      while (a < b) {
+        const m = a + b + 1 >> 1;
+        if (this.topOf(m) - GAP / 2 <= wy) a = m;
+        else b = m - 1;
+      }
+      return a;
     }
     /** Moved or zoomed: pictures at once, sharp lines when it is quiet. */
     look() {
@@ -949,19 +1168,19 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         else this.look();
       }, 140);
     }
-    want() {
-      return Math.min(this.z * this.dpr, Math.sqrt(MOST / (W * H)));
+    want(n) {
+      return Math.min(this.z * this.dpr, Math.sqrt(MOST / (W * this.tall(n))));
     }
     picture(n, sharp) {
       let c = this.cache.get(n);
-      const scale = this.want();
+      const scale = this.want(n);
       if (c && (!sharp || Math.abs(c.scale - scale) < 1e-3)) return c;
       const cv = c?.cv ?? createEl("canvas");
       cv.width = Math.round(W * scale);
-      cv.height = Math.round(H * scale);
+      cv.height = Math.round(this.tall(n) * scale);
       c = { cv, scale };
       this.cache.set(n, c);
-      this.redo(n, [0, 0, W, H]);
+      this.redo(n, [0, 0, W, this.tall(n)]);
       return c;
     }
     /** Draws one part of a page's picture again. */
@@ -985,26 +1204,27 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       c.setTransform(1, 0, 0, 1, 0, 0);
       c.fillStyle = this.around;
       c.fillRect(0, 0, this.base.width, this.base.height);
-      const a = this.pageAt(-this.y / z), e = this.pageAt((this.vh - this.y) / z), lines = sharp && z * d > this.want() + 1e-3;
-      for (const n of [...this.cache.keys()]) if (n < a - 1 || n > e + 1 || !this.pages[n]) {
+      const a = this.pageAt(-this.y / z), e = this.pageAt((this.vh - this.y) / z);
+      if (sharp) this.order(a, e);
+      for (const n of [...this.cache.keys()]) if (n < a || n > e || !this.pages[n]) {
         const x = this.cache.get(n);
         x.cv.width = x.cv.height = 0;
         this.cache.delete(n);
       }
       for (let n = a; n <= e; n++) {
-        const px = this.x * d, py = (this.y + this.topOf(n) * z) * d;
+        const lines = sharp && z * d > this.want(n) + 1e-3, hh = this.tall(n), px = this.x * d, py = (this.y + this.topOf(n) * z) * d;
         if (lines) {
           c.save();
           this.aim(c, n);
           c.beginPath();
-          c.rect(0, 0, W, H);
+          c.rect(0, 0, W, hh);
           c.clip();
           const l = -this.x / z, t = -this.y / z - this.topOf(n);
-          this.draw(c, n, [l, t, l + this.vw / z, t + this.vh / z]);
+          this.draw(c, n, [l, t, l + this.vw / z, t + this.vh / z], true);
           c.restore();
         } else {
           const p = this.picture(n, sharp);
-          c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(H * z * d));
+          c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(hh * z * d));
         }
       }
       this.placeSel();
@@ -1012,12 +1232,35 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         c.save();
         this.aim(c, this.on);
         c.beginPath();
-        c.rect(0, 0, W, H);
+        c.rect(0, 0, W, this.tall(this.on));
         c.clip();
         pen(c, this.now);
         pieces(c, this.now, 1, count(this.now));
         c.restore();
       }
+    }
+    /** What the PDF has to draw: pages on the screen, the part you zoomed into, then the next page. */
+    order(a, e) {
+      const b = this.back_;
+      if (!b) return;
+      const jobs = [], keep2 = /* @__PURE__ */ new Set(), k = this.z * this.dpr;
+      for (let n = a; n <= e; n++) {
+        const g2 = this.pages[n];
+        if (!g2.pdf) continue;
+        keep2.add(g2.pdf);
+        jobs.push({ n: g2.pdf, scale: this.want(n), part: null });
+      }
+      const m = this.pageAt((this.vh / 2 - this.y) / this.z), g = this.pages[m];
+      if (g.pdf && k > this.want(m) + 1e-3) {
+        const on = (v2) => Math.round(v2 * k) / k, t = -this.y / this.z - this.topOf(m), r = [on(Math.max(0, -this.x / this.z)), on(Math.max(0, t)), on(Math.min(W, (this.vw - this.x) / this.z)), on(Math.min(this.tall(m), t + this.vh / this.z))];
+        if (r[2] > r[0] && r[3] > r[1]) jobs.push({ n: g.pdf, scale: k, part: r });
+      }
+      const next = this.pages[e + 1];
+      if (next?.pdf) {
+        keep2.add(next.pdf);
+        jobs.push({ n: next.pdf, scale: this.want(e + 1), part: null });
+      }
+      b.need(jobs, keep2);
     }
     get around() {
       return getComputedStyle(document.body).getPropertyValue("color-scheme") === "dark" || document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9";
@@ -1063,7 +1306,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         g.save();
         this.aim(g, this.on);
         g.beginPath();
-        g.rect(0, 0, W, H);
+        g.rect(0, 0, W, this.tall(this.on));
         g.clip();
         if (s.k) band(g, s);
         else {
@@ -1078,7 +1321,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       c.save();
       this.aim(c, this.on);
       c.beginPath();
-      c.rect(0, 0, W, H);
+      c.rect(0, 0, W, this.tall(this.on));
       c.clip();
       pen(c, s);
       tail(c, s, ahead);
@@ -1201,8 +1444,14 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
     /** Looks for frames that came late while writing. */
     watch() {
       window.requestAnimationFrame((t) => {
+        var _a, _b;
         if (!this.now) return;
-        if (this.frames++ && t - this.beat > 25) this.slow++;
+        const by = (_a = this.byWidth)[_b = this.now.w] ?? (_a[_b] = [0, 0]);
+        by[1]++;
+        if (this.frames++ && t - this.beat > 25) {
+          this.slow++;
+          by[0]++;
+        }
         if (t > this.beat) {
           this.gaps.push(t - this.beat);
           if (this.gaps.length > 2e3) this.gaps.splice(0, 1e3);
@@ -1263,14 +1512,14 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       }
       for (const q of list) {
         const [x, y] = this.at(q);
-        more = put(s, x, y, this.press(q), 0.35 / this.z) || more;
+        more = put(s, x, y, this.press(q), Math.max(0.35 / this.z, s.w * 0.14)) || more;
       }
       if (more && !s.k) {
         const c = this.b;
         c.save();
         this.aim(c, this.on);
         c.beginPath();
-        c.rect(0, 0, W, H);
+        c.rect(0, 0, W, this.tall(this.on));
         c.clip();
         pen(c, s);
         pieces(c, s, this.drawn, count(s));
@@ -1282,7 +1531,8 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         this.way.push([x, y, q.timeStamp]);
       }
       if (this.way.length > 40) this.way.splice(0, 20);
-      this.tip(expect(this.way, this.lead));
+      const end = this.way[this.way.length - 1];
+      this.tip([end[0], end[1], ...expect(this.way, this.lead)]);
       this.time(e, t, list.length);
     }
     time(e, t, _n) {
@@ -1330,7 +1580,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       c.save();
       this.aim(c, n);
       c.beginPath();
-      c.rect(0, 0, W, H);
+      c.rect(0, 0, W, this.tall(this.on));
       c.clip();
       pen(c, s);
       if (s.k || snap) whole(c, s);
@@ -1348,10 +1598,18 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
       const ms = performance.now() - this.start;
       if (user && ms > 150) this.rate.push(this.seen / ms * 1e3);
       if (n === this.pages.length - 1) {
-        this.pages.push({ strokes: [] });
+        this.grow();
+        this.look();
+      }
+      if (this.late) {
+        this.late = false;
         this.look();
       }
       this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
+    }
+    /** Always one empty page at the end, except after the last page of a PDF. */
+    grow() {
+      if (!this.pages[this.pages.length - 1].pdf) this.pages.push({ strokes: [] });
     }
     did(s) {
       this.done.push(s);
@@ -1576,7 +1834,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         this.fresh(page, box);
         return;
       }
-      const w = (box[2] - box[0]) * size, h = (box[3] - box[1]) * size, top = this.topOf(page) + box[1] + dy, to = this.pageAt(top + h / 2), x0 = Math.max(Math.min(0, W - w), Math.min(Math.max(0, W - w), box[0] + dx)), y0 = Math.max(Math.min(0, H - h), Math.min(Math.max(0, H - h), top - this.topOf(to)));
+      const w = (box[2] - box[0]) * size, h = (box[3] - box[1]) * size, top = this.topOf(page) + box[1] + dy, to = this.pageAt(top + h / 2), x0 = Math.max(Math.min(0, W - w), Math.min(Math.max(0, W - w), box[0] + dx)), y0 = Math.max(Math.min(0, this.tall(to) - h), Math.min(Math.max(0, this.tall(to) - h), top - this.topOf(to)));
       const made = s.list.map((q) => shift(q, (x, y) => [x0 + (x - box[0]) * size, y0 + (y - box[1]) * size], size)), out = new Set(s.list), a = this.pages[page].strokes, step = [];
       if (to === page) {
         const at = new Map(s.list.map((q, i) => [q, made[i]]));
@@ -1587,7 +1845,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         this.pages[page].strokes = a.filter((q) => !out.has(q));
         this.pages[to].strokes = [...c, ...made];
         step.push({ page, a, b: this.pages[page].strokes }, { page: to, a: c, b: this.pages[to].strokes });
-        if (to === this.pages.length - 1) this.pages.push({ strokes: [] });
+        if (to === this.pages.length - 1) this.grow();
       }
       this.redo(page, box);
       this.redo(to, around(made));
@@ -1625,8 +1883,8 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         add.push(s);
       }
       this.pages[n].strokes = [...was, ...add];
-      if (n === this.pages.length - 1) this.pages.push({ strokes: [] });
-      this.redo(n, [0, 0, W, H]);
+      if (n === this.pages.length - 1) this.grow();
+      this.redo(n, [0, 0, W, this.tall(n)]);
       this.paint(true);
       this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
       new Notice("3000 strokes added. Now write on this page: does it still feel the same? Undo takes them away.", 8e3);
@@ -1643,6 +1901,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         `Pictures in a second: ${this.gaps.length ? Math.round(1e3 / Number(q(this.gaps, 0.5))) : "-"}`,
         `Line ahead: ${this.lead} ms`,
         `Late frames: ${this.slow} of ${this.frames}`,
+        `Late by width: ${Object.entries(this.byWidth).map(([w, [a, b]]) => `${w}: ${a}/${b}`).join(", ") || "-"}`,
         `Hand touches ignored: ${this.palms}`,
         `Strokes broken off: ${this.cut}`,
         `Strokes on all pages: ${this.pages.reduce((n, g) => n + g.strokes.length, 0)}`,
@@ -1662,6 +1921,7 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
         this.cost = [];
         this.rate = [];
         this.gaps = [];
+        this.byWidth = {};
         this.slow = this.frames = this.palms = this.cut = 0;
         this.count();
       };
@@ -1669,9 +1929,30 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
   };
 
   // web/page.ts
+  var { TextFileView: TextFileView2, books: books2, Notice: Notice2 } = obsidian_exports;
   var v = new PenView(null);
   void v.onOpen();
-  v.setViewData(TextFileView.load(), true);
+  v.setViewData(TextFileView2.load(), true);
+  var pick = document.createElement("input");
+  pick.type = "file";
+  pick.accept = "application/pdf,.pdf";
+  pick.id = "pdf-file";
+  pick.hidden = true;
+  document.body.appendChild(pick);
+  var show = (key, start) => {
+    v.keepNow();
+    const had = v.use(key);
+    v.setViewData(had || start, true);
+  };
+  pick.onchange = async () => {
+    const f = pick.files?.[0];
+    pick.value = "";
+    if (!f) return;
+    books2.set(f.name, await f.arrayBuffer());
+    new Notice2(`Opening ${f.name}. It stays on this device.`, 3e3);
+    show(":" + f.name, write({ ...empty(), pdf: f.name }));
+  };
+  v.extra = [["Write on a PDF", "file-text", () => pick.click()], ["Back to the notebook", "notebook-text", () => show("", "")]];
   new MutationObserver(() => v.measure()).observe(document.documentElement, { attributes: true });
   addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {

@@ -24,23 +24,23 @@ __export(main_exports, {
   default: () => BasePen
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian2 = require("obsidian");
-
-// src/view.ts
-var import_obsidian = require("obsidian");
+var import_obsidian3 = require("obsidian");
 
 // src/ink.ts
 var empty = () => ({ pages: [{ strokes: [] }], layers: [{ id: 0, name: "Layer 1" }], paper: "blank" });
 var W = 1e3;
 var H = 1414;
 var GAP = 24;
-var wide = (s, i) => s.w * (0.35 + 1.15 * s.p[i * 3 + 2]);
+var wide = (s, i) => {
+  const x = Math.min(0.3, Math.max(0, s.w - 3) * 0.06);
+  return s.w * (0.35 + x + (1.15 - 2 * x) * s.p[i * 3 + 2]);
+};
 var count = (s) => s.p.length / 3;
 function put(s, x, y, force, least) {
   const n = s.p.length;
   if (n) {
     if (Math.hypot(x - s.p[n - 3], y - s.p[n - 2]) < least) return false;
-    force = s.p[n - 1] + (force - s.p[n - 1]) * 0.4;
+    force = s.p[n - 1] + (force - s.p[n - 1]) * (s.w > 3 ? 0.65 : 0.4);
   }
   s.p.push(Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(force * 1e3) / 1e3);
   const r = s.w, b = s.box;
@@ -116,11 +116,11 @@ function pen(c, s) {
   c.strokeStyle = c.fillStyle = s?.c ?? INK;
 }
 var STEP = 40;
-function sheet(c, kind, r) {
+function sheet(c, kind, r, H2) {
   c.fillStyle = "#fff";
-  c.fillRect(0, 0, W, H);
+  c.fillRect(0, 0, W, H2);
   if (kind === "blank") return;
-  const a = Math.max(1, Math.floor(r[1] / STEP)), b = Math.min(Math.ceil(H / STEP) - 1, Math.ceil(r[3] / STEP)), l = Math.max(1, Math.floor(r[0] / STEP)), m = Math.min(W / STEP - 1, Math.ceil(r[2] / STEP));
+  const a = Math.max(1, Math.floor(r[1] / STEP)), b = Math.min(Math.ceil(H2 / STEP) - 1, Math.ceil(r[3] / STEP)), l = Math.max(1, Math.floor(r[0] / STEP)), m = Math.min(W / STEP - 1, Math.ceil(r[2] / STEP));
   if (kind === "dotted") {
     c.fillStyle = "#b5b5b5";
     for (let y = a; y <= b; y++) for (let x = l; x <= m; x++) c.fillRect(x * STEP - 1, y * STEP - 1, 2, 2);
@@ -135,7 +135,7 @@ function sheet(c, kind, r) {
   }
   if (kind === "squared") for (let x = l; x <= m; x++) {
     c.moveTo(x * STEP, 0);
-    c.lineTo(x * STEP, H);
+    c.lineTo(x * STEP, H2);
   }
   c.stroke();
 }
@@ -158,15 +158,15 @@ function cross(a, b, c, d, e, f, g, h) {
   const side = (x, y, u, v, s, t) => (u - x) * (t - y) - (v - y) * (s - x);
   return side(a, b, c, d, e, f) * side(a, b, c, d, g, h) < 0 && side(e, f, g, h, a, b) * side(e, f, g, h, c, d) < 0;
 }
-var write = (d) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},"pages":[${d.pages.map((g) => `
-[${g.strokes.map((s) => s.text ?? (s.text = `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}
+var write = (d) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},${d.pdf ? `"pdf":${JSON.stringify(d.pdf)},` : ""}"pages":[${d.pages.map((g) => `
+${g.h || g.pdf ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},"s":` : ""}[${g.strokes.map((s) => s.text ?? (s.text = `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]${g.h || g.pdf ? "}" : ""}`).join(",")}
 ]}
 `;
 function read(text) {
   if (!text.trim()) return empty();
   const d = JSON.parse(text);
   if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
-  const pages = d.pages.map((g) => ({ strokes: g.map((x) => {
+  const pages = d.pages.map((g) => ({ ...g.h > 0 ? { h: g.h } : {}, ...g.pdf > 0 ? { pdf: g.pdf } : {}, strokes: (Array.isArray(g) ? g : g.s).map((x) => {
     if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n) => typeof n !== "number")) throw new Error("a stroke is damaged");
     const s = fresh(x.w, { k: x.k === 1 ? 1 : void 0, c: /^#[0-9a-f]{3,6}$/i.test(x.c) ? x.c : void 0, l: Number.isInteger(x.l) ? x.l : void 0 });
     s.p = x.p;
@@ -182,7 +182,7 @@ function read(text) {
   const layers = (Array.isArray(d.layers) ? d.layers : []).filter((l) => Number.isInteger(l?.id)).map((l) => ({ id: l.id, name: String(l.name ?? "Layer"), ...l.off ? { off: 1 } : {} }));
   if (!layers.length) layers.push({ id: 0, name: "Layer 1" });
   for (const g of pages) for (const s of g.strokes) if (!layers.some((l) => l.id === (s.l ?? 0))) layers.push({ id: s.l ?? 0, name: "Layer " + (layers.length + 1) });
-  return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted"].includes(d.paper) ? d.paper : "blank" };
+  return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted"].includes(d.paper) ? d.paper : "blank", ...typeof d.pdf === "string" && d.pdf ? { pdf: d.pdf } : {} };
 }
 function expect(l, ms) {
   const n = l.length;
@@ -312,7 +312,7 @@ function shape(s) {
   }), all = [[round, "o"], [off(edge(box)), "b"], [off(edge(tri)), "t"]], best = all.sort((u, v) => u[0] - v[0])[0];
   if (best[0] > 0.05) return null;
   if (best[1] === "o") {
-    const same = Math.abs(w - h) < 0.12 * Math.max(w, h), rx = same ? (w + h) / 4 : w / 2, ry = same ? (w + h) / 4 : h / 2;
+    const same2 = Math.abs(w - h) < 0.12 * Math.max(w, h), rx = same2 ? (w + h) / 4 : w / 2, ry = same2 ? (w + h) / 4 : h / 2;
     return { line: false, pts: Array.from({ length: 73 }, (_, i) => [cx + rx * Math.cos(i / 36 * Math.PI), cy + ry * Math.sin(i / 36 * Math.PI)]) };
   }
   const k = best[1] === "b" ? box : tri;
@@ -332,13 +332,125 @@ function even(like, pts, round = pts.length > 10) {
 }
 
 // src/view.ts
+var import_obsidian2 = require("obsidian");
+
+// src/pdf.ts
+var import_obsidian = require("obsidian");
+var Back = class {
+  /** writing: nothing is started while the pen is down. ready: page n has a better picture now. */
+  constructor(doc, writing, ready) {
+    this.doc = doc;
+    this.writing = writing;
+    this.ready = ready;
+    this.pics = /* @__PURE__ */ new Map();
+    this.part = null;
+    this.want = [];
+    this.busy = null;
+    this.gone = false;
+  }
+  static async open(app, path) {
+    const f = app.vault.getFileByPath(path);
+    if (!f) throw new Error(`The PDF "${path}" is not here`);
+    const lib = await (0, import_obsidian.loadPdfJs)();
+    return lib.getDocument({ data: new Uint8Array(await app.vault.readBinary(f)) }).promise;
+  }
+  static async pages(doc) {
+    const out = [];
+    for (let i = 1; i <= doc.numPages; i += 24) out.push(...await Promise.all(Array.from({ length: Math.min(24, doc.numPages - i + 1) }, async (_, k) => {
+      const v = (await doc.getPage(i + k)).getViewport({ scale: 1 });
+      return { strokes: [], h: Math.round(W * v.height / v.width), pdf: i + k };
+    })));
+    return out;
+  }
+  get count() {
+    return this.doc.numPages;
+  }
+  /** Draws what there is now. */
+  paint(c, n, h, fine) {
+    const p = this.pics.get(n);
+    if (p) c.drawImage(p.cv, 0, 0, W, h);
+    const q = this.part;
+    if (fine && q?.n === n) c.drawImage(q.cv, q.r[0], q.r[1], q.r[2] - q.r[0], q.r[3] - q.r[1]);
+  }
+  /** What the screen shows now, most needed first. The rest is let go. */
+  need(jobs, keep2) {
+    for (const [n, p] of this.pics) if (!keep2.has(n)) {
+      p.cv.width = p.cv.height = 0;
+      this.pics.delete(n);
+    }
+    if (this.part && !jobs.some((j) => j.part && j.n === this.part.n)) {
+      this.part.cv.width = this.part.cv.height = 0;
+      this.part = null;
+    }
+    this.want = jobs.filter((j) => !this.has(j));
+    if (this.busy && !jobs.some((j) => same(j, this.busy.job))) this.busy.stop();
+    void this.next();
+  }
+  has(j) {
+    const q = j.part ? this.part : this.pics.get(j.n);
+    return !!q && Math.abs(q.scale - j.scale) < 1e-3 && (!j.part || this.part.n === j.n && j.part.every((v, i) => Math.abs(v - this.part.r[i]) < 0.01));
+  }
+  async next() {
+    if (this.busy || this.gone) return;
+    if (this.writing()) {
+      if (this.want.length) window.setTimeout(() => void this.next(), 250);
+      return;
+    }
+    const j = this.want.shift();
+    if (!j) return;
+    let task = null, off = false;
+    this.busy = { job: j, stop: () => {
+      off = true;
+      task?.cancel();
+    } };
+    const cv = createEl("canvas");
+    try {
+      const page = await this.doc.getPage(j.n);
+      if (off) return;
+      const one = page.getViewport({ scale: 1 }), v = page.getViewport({ scale: j.scale * W / one.width }), r = j.part, x = r ? Math.round(r[0] * j.scale) : 0, y = r ? Math.round(r[1] * j.scale) : 0;
+      cv.width = r ? Math.round((r[2] - r[0]) * j.scale) : Math.round(v.width);
+      cv.height = r ? Math.round((r[3] - r[1]) * j.scale) : Math.round(v.height);
+      if (!cv.width || !cv.height) return;
+      const c = cv.getContext("2d", { alpha: false });
+      c.fillStyle = "#fff";
+      c.fillRect(0, 0, cv.width, cv.height);
+      task = page.render({ canvasContext: c, viewport: v, transform: r ? [1, 0, 0, 1, -x, -y] : void 0 });
+      await task.promise;
+      if (off || this.gone) return;
+      if (r) {
+        if (this.part) this.part.cv.width = 0;
+        this.part = { cv, scale: j.scale, n: j.n, r };
+      } else {
+        const o = this.pics.get(j.n);
+        if (o) o.cv.width = 0;
+        this.pics.set(j.n, { cv, scale: j.scale });
+      }
+      this.ready(j.n);
+    } catch (e) {
+      if (!off && e?.name !== "RenderingCancelledException") console.error("Base Pen: PDF page", j.n, e);
+    } finally {
+      this.busy = null;
+      void this.next();
+    }
+  }
+  close() {
+    this.gone = true;
+    this.busy?.stop();
+    for (const p of this.pics.values()) p.cv.width = 0;
+    this.pics.clear();
+    void this.doc.destroy?.();
+  }
+};
+var same = (a, b) => a.n === b.n && Math.abs(a.scale - b.scale) < 1e-3 && String(a.part) === String(b.part);
+
+// src/view.ts
 var VIEW = "base-pen-test";
-var MOST = 9e6;
+var MOST = 105e5;
 var ERASER = 9;
 var INKS = [["Black", INK], ["Grey", "#8a8a8a"], ["Blue", "#1f4fd8"], ["Red", "#c8281e"], ["Green", "#1d7a3a"]];
 var MARKS = [["Yellow", YELLOW], ["Grey", "#d2d2d2"], ["Pink", "#ffb3cf"], ["Blue", "#a9d6ff"], ["Green", "#b9ecae"]];
 var PAPERS = [["blank", "Blank"], ["lined", "Lined"], ["squared", "Squared"], ["dotted", "Dotted"]];
-var PenView = class extends import_obsidian.TextFileView {
+var PenView = class extends import_obsidian2.TextFileView {
   constructor() {
     super(...arguments);
     this.pages = [{ strokes: [] }];
@@ -361,6 +473,8 @@ var PenView = class extends import_obsidian.TextFileView {
     this.mark = YELLOW;
     this.layers = empty().layers;
     this.paper = "blank";
+    this.back_ = null;
+    this.tops = [];
     this.layer = 0;
     this.menuEl = null;
     this.menuOf = "";
@@ -400,6 +514,7 @@ var PenView = class extends import_obsidian.TextFileView {
     this.cost = [];
     this.rate = [];
     this.gaps = [];
+    this.byWidth = {};
     this.slow = 0;
     this.frames = 0;
     this.palms = 0;
@@ -407,6 +522,9 @@ var PenView = class extends import_obsidian.TextFileView {
     this.seen = 0;
     this.kind = "";
     this.buttons = {};
+    this.late = false;
+    /** More rows, from the plugin or the web page. */
+    this.extra = [];
     this.start = 0;
     this.beat = 0;
     // ---- lasso ----
@@ -423,7 +541,7 @@ var PenView = class extends import_obsidian.TextFileView {
   }
   // ---- file ----
   getViewData() {
-    return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper });
+    return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper, pdf: this.pdf });
   }
   setViewData(data, clear) {
     this.end(false);
@@ -436,11 +554,13 @@ var PenView = class extends import_obsidian.TextFileView {
       this.layers = d.layers;
       this.paper = d.paper;
       this.broken = null;
+      this.tops = [];
+      void this.under(d.pdf);
       if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id;
     } catch (e) {
       this.broken = data;
       this.pages = [{ strokes: [] }];
-      new import_obsidian.Notice(`This page could not be read (${e.message}). It is left as it is.`, 0);
+      new import_obsidian2.Notice(`This page could not be read (${e.message}). It is left as it is.`, 0);
     }
     this.done = [];
     this.undone = [];
@@ -451,11 +571,47 @@ var PenView = class extends import_obsidian.TextFileView {
   }
   clear() {
     Object.assign(this, empty());
+    this.tops = [];
+    void this.under(void 0);
     this.layer = 0;
     this.broken = null;
     this.done = [];
     this.undone = [];
     this.cache.clear();
+  }
+  /** Puts a PDF under the pages. Without it the ink stays, on white paper. */
+  async under(path) {
+    if (path === this.pdf && (this.back_ || !path)) return;
+    this.pdf = path;
+    this.back_?.close();
+    this.back_ = null;
+    if (!path) return;
+    try {
+      const doc = await Back.open(this.app, path);
+      if (this.pdf !== path) {
+        void doc.destroy?.();
+        return;
+      }
+      if (!this.pages.some((g) => g.pdf)) {
+        const had = this.pages, made = await Back.pages(doc);
+        if (this.pdf !== path) return;
+        this.pages = [...made, ...had.filter((g) => g.strokes.length)];
+        this.tops = [];
+        this.cache.clear();
+        this.placed = false;
+        this.changed();
+      }
+      this.back_ = new Back(doc, () => this.id !== null, (n) => {
+        this.pages.forEach((g, i) => {
+          if (g.pdf === n) this.redo(i, [0, 0, W, this.tall(i)]);
+        });
+        if (this.id === null) this.paint(true);
+        else this.late = true;
+      });
+      this.measure();
+    } catch (e) {
+      new import_obsidian2.Notice(`${e.message}. What you wrote is still here.`, 9e3);
+    }
   }
   changed() {
     this.state();
@@ -487,15 +643,15 @@ var PenView = class extends import_obsidian.TextFileView {
     const bar = el.createDiv({ cls: "bp-bar", attr: { role: "toolbar", "aria-label": "Tools" } });
     const add = (key, icon, name, go) => {
       const b = bar.createEl("button", { attr: { "aria-label": name } });
-      (0, import_obsidian.setIcon)(b, icon);
+      (0, import_obsidian2.setIcon)(b, icon);
       b.onclick = go;
       return this.buttons[key] = b;
     };
     const use = (key, t) => () => {
-      const same = this.tool === t();
+      const same2 = this.tool === t();
       this.tool = t();
       this.unselect();
-      if (same) this.menu(key);
+      if (same2) this.menu(key);
       else this.shut();
       this.state();
     };
@@ -568,6 +724,9 @@ var PenView = class extends import_obsidian.TextFileView {
     window.cancelAnimationFrame(this.glide);
     window.clearTimeout(this.settle);
     this.cache.clear();
+    this.back_?.close();
+    this.back_ = null;
+    this.pdf = void 0;
   }
   onResize() {
     this.measure();
@@ -603,7 +762,7 @@ var PenView = class extends import_obsidian.TextFileView {
     };
     const title = (t) => m.createDiv({ cls: "bp-menu-title", text: t }), row = (t, on, go, icon = "") => {
       const x = m.createEl("button", { cls: "bp-row", attr: { "aria-pressed": String(on) } });
-      if (icon) (0, import_obsidian.setIcon)(x.createSpan(), icon);
+      if (icon) (0, import_obsidian2.setIcon)(x.createSpan(), icon);
       x.createSpan({ text: t });
       x.toggleClass("is-on", on);
       x.onclick = go;
@@ -671,13 +830,13 @@ var PenView = class extends import_obsidian.TextFileView {
           redo();
         };
         const eye = d.createEl("button", { attr: { "aria-label": (l.off ? "Show " : "Hide ") + l.name } });
-        (0, import_obsidian.setIcon)(eye, l.off ? "eye-off" : "eye");
+        (0, import_obsidian2.setIcon)(eye, l.off ? "eye-off" : "eye");
         eye.onclick = () => {
           this.see(l, !!l.off);
           redo();
         };
         const out = d.createEl("button", { attr: { "aria-label": "Delete " + l.name } });
-        (0, import_obsidian.setIcon)(out, "trash-2");
+        (0, import_obsidian2.setIcon)(out, "trash-2");
         out.disabled = this.layers.length < 2;
         out.onclick = () => {
           this.dropLayer(l);
@@ -697,6 +856,10 @@ var PenView = class extends import_obsidian.TextFileView {
     }
     if (key === "more") {
       title("More");
+      for (const [t, i, f] of this.extra) row(t, false, () => {
+        this.shut();
+        f();
+      }, i);
       row("Fit the page", false, () => {
         this.placed = false;
         this.measure();
@@ -730,7 +893,7 @@ var PenView = class extends import_obsidian.TextFileView {
   /** Every page drawn anew. */
   again2() {
     this.unselect();
-    for (const n of this.cache.keys()) this.redo(n, [0, 0, W, H]);
+    for (const n of this.cache.keys()) this.redo(n, [0, 0, W, this.tall(n)]);
     this.paint(true);
   }
   see(l, on) {
@@ -751,13 +914,15 @@ var PenView = class extends import_obsidian.TextFileView {
     if (this.layer === l.id) this.layer = now[now.length - 1].id;
     this.again2();
     this.did(step);
-    if (lost) new import_obsidian.Notice(`${l.name} is deleted with ${lost} ${lost === 1 ? "stroke" : "strokes"}. Undo brings it back.`, 6e3);
+    if (lost) new import_obsidian2.Notice(`${l.name} is deleted with ${lost} ${lost === 1 ? "stroke" : "strokes"}. Undo brings it back.`, 6e3);
   }
   /** Strokes of the layers you see, lowest first, inside r. */
-  draw(c, n, r) {
-    sheet(c, this.paper, r);
+  draw(c, n, r, fine = false) {
+    const g = this.pages[n];
+    sheet(c, g.pdf ? "blank" : this.paper, r, this.tall(n));
+    if (g.pdf) this.back_?.paint(c, g.pdf, this.tall(n), fine);
     pen(c);
-    const all = this.pages[n].strokes;
+    const all = g.strokes;
     for (const l of this.layers) if (!l.off) {
       for (const s of all) if ((s.l ?? 0) === l.id && !this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(c, s);
     }
@@ -788,7 +953,7 @@ var PenView = class extends import_obsidian.TextFileView {
     this.look();
   }
   keep() {
-    const w = W * this.z, h = (this.pages.length * (H + GAP) - GAP) * this.z, m = 12;
+    const w = W * this.z, h = (this.topOf(this.pages.length) - GAP) * this.z, m = 12;
     this.x = w + 2 * m <= this.vw ? (this.vw - w) / 2 : Math.min(m, Math.max(this.vw - w - m, this.x));
     this.y = h + 2 * m <= this.vh ? m : Math.min(m, Math.max(this.vh - h - m, this.y));
   }
@@ -798,11 +963,24 @@ var PenView = class extends import_obsidian.TextFileView {
     this.y = cy - (cy - this.y) * k;
     this.z = z;
   }
+  tall(n) {
+    return this.pages[n]?.h ?? H;
+  }
   topOf(n) {
-    return n * (H + GAP);
+    if (this.tops.length !== this.pages.length + 1) {
+      let y = 0;
+      this.tops = [0, ...this.pages.map((g) => y += (g.h ?? H) + GAP)];
+    }
+    return this.tops[n];
   }
   pageAt(wy) {
-    return Math.max(0, Math.min(this.pages.length - 1, Math.floor((wy + GAP / 2) / (H + GAP))));
+    let a = 0, b = this.pages.length - 1;
+    while (a < b) {
+      const m = a + b + 1 >> 1;
+      if (this.topOf(m) - GAP / 2 <= wy) a = m;
+      else b = m - 1;
+    }
+    return a;
   }
   /** Moved or zoomed: pictures at once, sharp lines when it is quiet. */
   look() {
@@ -817,19 +995,19 @@ var PenView = class extends import_obsidian.TextFileView {
       else this.look();
     }, 140);
   }
-  want() {
-    return Math.min(this.z * this.dpr, Math.sqrt(MOST / (W * H)));
+  want(n) {
+    return Math.min(this.z * this.dpr, Math.sqrt(MOST / (W * this.tall(n))));
   }
   picture(n, sharp) {
     let c = this.cache.get(n);
-    const scale = this.want();
+    const scale = this.want(n);
     if (c && (!sharp || Math.abs(c.scale - scale) < 1e-3)) return c;
     const cv = c?.cv ?? createEl("canvas");
     cv.width = Math.round(W * scale);
-    cv.height = Math.round(H * scale);
+    cv.height = Math.round(this.tall(n) * scale);
     c = { cv, scale };
     this.cache.set(n, c);
-    this.redo(n, [0, 0, W, H]);
+    this.redo(n, [0, 0, W, this.tall(n)]);
     return c;
   }
   /** Draws one part of a page's picture again. */
@@ -853,26 +1031,27 @@ var PenView = class extends import_obsidian.TextFileView {
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.fillStyle = this.around;
     c.fillRect(0, 0, this.base.width, this.base.height);
-    const a = this.pageAt(-this.y / z), e = this.pageAt((this.vh - this.y) / z), lines = sharp && z * d > this.want() + 1e-3;
-    for (const n of [...this.cache.keys()]) if (n < a - 1 || n > e + 1 || !this.pages[n]) {
+    const a = this.pageAt(-this.y / z), e = this.pageAt((this.vh - this.y) / z);
+    if (sharp) this.order(a, e);
+    for (const n of [...this.cache.keys()]) if (n < a || n > e || !this.pages[n]) {
       const x = this.cache.get(n);
       x.cv.width = x.cv.height = 0;
       this.cache.delete(n);
     }
     for (let n = a; n <= e; n++) {
-      const px = this.x * d, py = (this.y + this.topOf(n) * z) * d;
+      const lines = sharp && z * d > this.want(n) + 1e-3, hh = this.tall(n), px = this.x * d, py = (this.y + this.topOf(n) * z) * d;
       if (lines) {
         c.save();
         this.aim(c, n);
         c.beginPath();
-        c.rect(0, 0, W, H);
+        c.rect(0, 0, W, hh);
         c.clip();
         const l = -this.x / z, t = -this.y / z - this.topOf(n);
-        this.draw(c, n, [l, t, l + this.vw / z, t + this.vh / z]);
+        this.draw(c, n, [l, t, l + this.vw / z, t + this.vh / z], true);
         c.restore();
       } else {
         const p = this.picture(n, sharp);
-        c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(H * z * d));
+        c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(hh * z * d));
       }
     }
     this.placeSel();
@@ -880,12 +1059,35 @@ var PenView = class extends import_obsidian.TextFileView {
       c.save();
       this.aim(c, this.on);
       c.beginPath();
-      c.rect(0, 0, W, H);
+      c.rect(0, 0, W, this.tall(this.on));
       c.clip();
       pen(c, this.now);
       pieces(c, this.now, 1, count(this.now));
       c.restore();
     }
+  }
+  /** What the PDF has to draw: pages on the screen, the part you zoomed into, then the next page. */
+  order(a, e) {
+    const b = this.back_;
+    if (!b) return;
+    const jobs = [], keep2 = /* @__PURE__ */ new Set(), k = this.z * this.dpr;
+    for (let n = a; n <= e; n++) {
+      const g2 = this.pages[n];
+      if (!g2.pdf) continue;
+      keep2.add(g2.pdf);
+      jobs.push({ n: g2.pdf, scale: this.want(n), part: null });
+    }
+    const m = this.pageAt((this.vh / 2 - this.y) / this.z), g = this.pages[m];
+    if (g.pdf && k > this.want(m) + 1e-3) {
+      const on = (v) => Math.round(v * k) / k, t = -this.y / this.z - this.topOf(m), r = [on(Math.max(0, -this.x / this.z)), on(Math.max(0, t)), on(Math.min(W, (this.vw - this.x) / this.z)), on(Math.min(this.tall(m), t + this.vh / this.z))];
+      if (r[2] > r[0] && r[3] > r[1]) jobs.push({ n: g.pdf, scale: k, part: r });
+    }
+    const next = this.pages[e + 1];
+    if (next?.pdf) {
+      keep2.add(next.pdf);
+      jobs.push({ n: next.pdf, scale: this.want(e + 1), part: null });
+    }
+    b.need(jobs, keep2);
   }
   get around() {
     return getComputedStyle(document.body).getPropertyValue("color-scheme") === "dark" || document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9";
@@ -931,7 +1133,7 @@ var PenView = class extends import_obsidian.TextFileView {
       g.save();
       this.aim(g, this.on);
       g.beginPath();
-      g.rect(0, 0, W, H);
+      g.rect(0, 0, W, this.tall(this.on));
       g.clip();
       if (s.k) band(g, s);
       else {
@@ -946,7 +1148,7 @@ var PenView = class extends import_obsidian.TextFileView {
     c.save();
     this.aim(c, this.on);
     c.beginPath();
-    c.rect(0, 0, W, H);
+    c.rect(0, 0, W, this.tall(this.on));
     c.clip();
     pen(c, s);
     tail(c, s, ahead);
@@ -995,7 +1197,7 @@ var PenView = class extends import_obsidian.TextFileView {
       return;
     }
     if (this.broken !== null) {
-      new import_obsidian.Notice("This page could not be read, so nothing is written on it.");
+      new import_obsidian2.Notice("This page could not be read, so nothing is written on it.");
       return;
     }
     if (this.id !== null) {
@@ -1069,8 +1271,14 @@ var PenView = class extends import_obsidian.TextFileView {
   /** Looks for frames that came late while writing. */
   watch() {
     window.requestAnimationFrame((t) => {
+      var _a, _b;
       if (!this.now) return;
-      if (this.frames++ && t - this.beat > 25) this.slow++;
+      const by = (_a = this.byWidth)[_b = this.now.w] ?? (_a[_b] = [0, 0]);
+      by[1]++;
+      if (this.frames++ && t - this.beat > 25) {
+        this.slow++;
+        by[0]++;
+      }
       if (t > this.beat) {
         this.gaps.push(t - this.beat);
         if (this.gaps.length > 2e3) this.gaps.splice(0, 1e3);
@@ -1131,14 +1339,14 @@ var PenView = class extends import_obsidian.TextFileView {
     }
     for (const q of list) {
       const [x, y] = this.at(q);
-      more = put(s, x, y, this.press(q), 0.35 / this.z) || more;
+      more = put(s, x, y, this.press(q), Math.max(0.35 / this.z, s.w * 0.14)) || more;
     }
     if (more && !s.k) {
       const c = this.b;
       c.save();
       this.aim(c, this.on);
       c.beginPath();
-      c.rect(0, 0, W, H);
+      c.rect(0, 0, W, this.tall(this.on));
       c.clip();
       pen(c, s);
       pieces(c, s, this.drawn, count(s));
@@ -1150,7 +1358,8 @@ var PenView = class extends import_obsidian.TextFileView {
       this.way.push([x, y, q.timeStamp]);
     }
     if (this.way.length > 40) this.way.splice(0, 20);
-    this.tip(expect(this.way, this.lead));
+    const end = this.way[this.way.length - 1];
+    this.tip([end[0], end[1], ...expect(this.way, this.lead)]);
     this.time(e, t, list.length);
   }
   time(e, t, _n) {
@@ -1198,7 +1407,7 @@ var PenView = class extends import_obsidian.TextFileView {
     c.save();
     this.aim(c, n);
     c.beginPath();
-    c.rect(0, 0, W, H);
+    c.rect(0, 0, W, this.tall(this.on));
     c.clip();
     pen(c, s);
     if (s.k || snap) whole(c, s);
@@ -1216,10 +1425,18 @@ var PenView = class extends import_obsidian.TextFileView {
     const ms = performance.now() - this.start;
     if (user && ms > 150) this.rate.push(this.seen / ms * 1e3);
     if (n === this.pages.length - 1) {
-      this.pages.push({ strokes: [] });
+      this.grow();
+      this.look();
+    }
+    if (this.late) {
+      this.late = false;
       this.look();
     }
     this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
+  }
+  /** Always one empty page at the end, except after the last page of a PDF. */
+  grow() {
+    if (!this.pages[this.pages.length - 1].pdf) this.pages.push({ strokes: [] });
   }
   did(s) {
     this.done.push(s);
@@ -1362,7 +1579,7 @@ var PenView = class extends import_obsidian.TextFileView {
     const s = this.sel = { page: n, list, box: around(list), el, dx: 0, dy: 0, size: 1 };
     const b = (icon, name, go) => {
       const x = bar.createEl("button", { attr: { "aria-label": name } });
-      (0, import_obsidian.setIcon)(x, icon);
+      (0, import_obsidian2.setIcon)(x, icon);
       x.onclick = go;
       x.onpointerdown = (e) => e.stopPropagation();
     };
@@ -1444,7 +1661,7 @@ var PenView = class extends import_obsidian.TextFileView {
       this.fresh(page, box);
       return;
     }
-    const w = (box[2] - box[0]) * size, h = (box[3] - box[1]) * size, top = this.topOf(page) + box[1] + dy, to = this.pageAt(top + h / 2), x0 = Math.max(Math.min(0, W - w), Math.min(Math.max(0, W - w), box[0] + dx)), y0 = Math.max(Math.min(0, H - h), Math.min(Math.max(0, H - h), top - this.topOf(to)));
+    const w = (box[2] - box[0]) * size, h = (box[3] - box[1]) * size, top = this.topOf(page) + box[1] + dy, to = this.pageAt(top + h / 2), x0 = Math.max(Math.min(0, W - w), Math.min(Math.max(0, W - w), box[0] + dx)), y0 = Math.max(Math.min(0, this.tall(to) - h), Math.min(Math.max(0, this.tall(to) - h), top - this.topOf(to)));
     const made = s.list.map((q) => shift(q, (x, y) => [x0 + (x - box[0]) * size, y0 + (y - box[1]) * size], size)), out = new Set(s.list), a = this.pages[page].strokes, step = [];
     if (to === page) {
       const at = new Map(s.list.map((q, i) => [q, made[i]]));
@@ -1455,7 +1672,7 @@ var PenView = class extends import_obsidian.TextFileView {
       this.pages[page].strokes = a.filter((q) => !out.has(q));
       this.pages[to].strokes = [...c, ...made];
       step.push({ page, a, b: this.pages[page].strokes }, { page: to, a: c, b: this.pages[to].strokes });
-      if (to === this.pages.length - 1) this.pages.push({ strokes: [] });
+      if (to === this.pages.length - 1) this.grow();
     }
     this.redo(page, box);
     this.redo(to, around(made));
@@ -1493,11 +1710,11 @@ var PenView = class extends import_obsidian.TextFileView {
       add.push(s);
     }
     this.pages[n].strokes = [...was, ...add];
-    if (n === this.pages.length - 1) this.pages.push({ strokes: [] });
-    this.redo(n, [0, 0, W, H]);
+    if (n === this.pages.length - 1) this.grow();
+    this.redo(n, [0, 0, W, this.tall(n)]);
     this.paint(true);
     this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
-    new import_obsidian.Notice("3000 strokes added. Now write on this page: does it still feel the same? Undo takes them away.", 8e3);
+    new import_obsidian2.Notice("3000 strokes added. Now write on this page: does it still feel the same? Undo takes them away.", 8e3);
   }
   report() {
     const q = (l, p) => l.length ? [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))].toFixed(1) : "-", has = (k) => k in PointerEvent.prototype ? "yes" : "no";
@@ -1511,11 +1728,12 @@ var PenView = class extends import_obsidian.TextFileView {
       `Pictures in a second: ${this.gaps.length ? Math.round(1e3 / Number(q(this.gaps, 0.5))) : "-"}`,
       `Line ahead: ${this.lead} ms`,
       `Late frames: ${this.slow} of ${this.frames}`,
+      `Late by width: ${Object.entries(this.byWidth).map(([w, [a, b]]) => `${w}: ${a}/${b}`).join(", ") || "-"}`,
       `Hand touches ignored: ${this.palms}`,
       `Strokes broken off: ${this.cut}`,
       `Strokes on all pages: ${this.pages.reduce((n, g) => n + g.strokes.length, 0)}`,
       `In between points: ${has("getCoalescedEvents")}, expected points: ${has("getPredictedEvents")}`,
-      `Screen: ${Math.round(this.vw)} x ${Math.round(this.vh)}, ${this.dpr}x${import_obsidian.Platform.isMobile ? ", mobile" : ""}`
+      `Screen: ${Math.round(this.vw)} x ${Math.round(this.vh)}, ${this.dpr}x${import_obsidian2.Platform.isMobile ? ", mobile" : ""}`
     ];
   }
   count() {
@@ -1524,12 +1742,13 @@ var PenView = class extends import_obsidian.TextFileView {
     el.empty();
     for (const x of t) el.createDiv({ text: x });
     const f = el.createDiv({ cls: "bp-foot" });
-    f.createEl("button", { text: "Copy" }).onclick = () => void navigator.clipboard.writeText(t.join("\n")).then(() => new import_obsidian.Notice("Copied."), () => new import_obsidian.Notice("Copying is not allowed here."));
+    f.createEl("button", { text: "Copy" }).onclick = () => void navigator.clipboard.writeText(t.join("\n")).then(() => new import_obsidian2.Notice("Copied."), () => new import_obsidian2.Notice("Copying is not allowed here."));
     f.createEl("button", { text: "Start again" }).onclick = () => {
       this.lag = [];
       this.cost = [];
       this.rate = [];
       this.gaps = [];
+      this.byWidth = {};
       this.slow = this.frames = this.palms = this.cut = 0;
       this.count();
     };
@@ -1538,17 +1757,39 @@ var PenView = class extends import_obsidian.TextFileView {
 
 // src/main.ts
 var PATH = "Pen test.basepen";
-var BasePen = class extends import_obsidian2.Plugin {
+var BasePen = class extends import_obsidian3.Plugin {
   async onload() {
     this.registerView(VIEW, (leaf) => new PenView(leaf));
     this.registerExtensions(["basepen"], VIEW);
-    const go = () => void this.openPage().catch((e) => new import_obsidian2.Notice("The pen test could not be opened: " + e.message, 8e3));
+    const go = () => void this.openPage().catch((e) => new import_obsidian3.Notice("The pen test could not be opened: " + e.message, 8e3));
     this.addRibbonIcon("pen-line", "Pen test", go);
     this.addCommand({ id: "open", name: "Open the pen test", callback: go });
+    this.addCommand({ id: "pdf", name: "Write on a PDF", callback: () => new PickPdf(this, (f) => void this.onPdf(f).catch((e) => new import_obsidian3.Notice(e.message, 8e3))).open() });
   }
   async openPage() {
     const v = this.app.vault, f = v.getFileByPath(PATH) ?? await v.create(PATH, ""), had = this.app.workspace.getLeavesOfType(VIEW)[0], leaf = had ?? this.app.workspace.getLeaf("tab");
     if (!had) await leaf.openFile(f);
     this.app.workspace.setActiveLeaf(leaf, { focus: true });
+  }
+  /** The ink of a PDF stands beside it: Book.pdf, Book.basepen. */
+  async onPdf(pdf) {
+    const path = pdf.path.replace(/\.pdf$/i, "") + ".basepen", v = this.app.vault, f = v.getFileByPath(path) ?? await v.create(path, write({ ...empty(), pdf: pdf.path }));
+    await this.app.workspace.getLeaf("tab").openFile(f);
+  }
+};
+var PickPdf = class extends import_obsidian3.FuzzySuggestModal {
+  constructor(p, go) {
+    super(p.app);
+    this.go = go;
+    this.setPlaceholder("Which PDF?");
+  }
+  getItems() {
+    return this.app.vault.getFiles().filter((f) => f.extension.toLowerCase() === "pdf");
+  }
+  getItemText(f) {
+    return f.path;
+  }
+  onChooseItem(f) {
+    this.go(f);
   }
 };

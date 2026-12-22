@@ -1,7 +1,7 @@
 {
   "id": "base-pen-test",
   "name": "Base Pen test",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "minAppVersion": "1.5.0",
   "description": "A test page for writing by hand: pen, eraser, palm rejection.",
   "author": "Naveen Metta",
