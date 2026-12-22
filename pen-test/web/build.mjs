@@ -2,7 +2,7 @@ import esbuild from "esbuild"; import { readFileSync as read, writeFileSync as w
 const js = (await esbuild.build({ entryPoints: ["web/page.ts"], bundle: true, format: "iife", target: "es2020", write: false, alias: { obsidian: resolve("web/obsidian.ts") } })).outputFiles[0].text;
 write("web/index.html", `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Pen test</title>
-<meta name="claude:search" content="A full-screen handwriting page for trying a stylus: pen with pressure, highlighter, two erasers, lasso, undo, palm rejection, pinch zoom. A button fills the page with 3000 strokes, and a panel shows how fast the pen reaches the screen. White paper with a narrow black and white tool bar, like a small notebook app.">
+<meta name="claude:search" content="A full-screen handwriting page for trying a stylus: pen with pressure, highlighter, two erasers, lasso, layers, clean shapes, lined and squared paper, undo, palm rejection, pinch zoom. A button fills the page with 3000 strokes, and a panel shows how fast the pen reaches the screen. White paper with a narrow black and white tool bar, like a small notebook app.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
 :root{color-scheme:light dark;--background-primary:light-dark(#fff,#1b1b1b);--text-normal:light-dark(#111,#eee);--background-modifier-border:light-dark(#d5d5d5,#3a3a3a);--on:light-dark(#fff,#111)}
@@ -15,9 +15,9 @@ button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2p
 .bp .bp-panel{max-width:min(320px,calc(100% - 24px));-webkit-user-select:text;user-select:text}.bp-foot button{min-height:44px;padding:0 14px;background:none;border:1px solid currentColor}
 .note{position:fixed;right:12px;bottom:12px;max-width:min(360px,calc(100% - 24px));padding:12px 14px;background:#111;color:#fff;border:1px solid #777;z-index:5}
 ${read("styles.css", "utf8").replace(/\.workspace-leaf-content\.bp-leaf \.view-content\.bp \{[^}]*\}\n/, "").replace(/\.theme-dark [^}]*\}/, "")}
-.bp .bp-bar button.is-on{background:var(--text-normal);color:var(--on)}
+.bp .bp-bar button.is-on,.bp .bp-menu button.is-on{background:var(--text-normal);color:var(--on)}
 </style></head><body>
-<header><h1>Pen test</h1>New: highlighter, eraser for only a part, lasso. Draw a loop with the lasso, then drag, resize, copy or delete.</header>
+<header><h1>Pen test</h1>Tap a tool again for its options. Hold the pen still at the end of a line or circle to make it clean.</header>
 <main id="pen"></main>
 <script>${js.replace(/<\/script/g, "<\\/script")}</script>
 </body></html>

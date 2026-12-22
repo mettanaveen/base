@@ -1,13 +1,15 @@
 import { Notice, Platform, TextFileView, setIcon } from "obsidian";
-import { type Box, GAP, H, type Page, type Stroke, W, around, band, count, cut, expect, fresh, inside, pen, pieces, put, read, shift, tail, touches, whole, write } from "./ink";
+import { type Box, GAP, H, INK, type Layer, type Page, type Paper, type Stroke, W, YELLOW, around, band, count, cut, empty, even, expect, fresh, inside, pen, pieces, put, read, shape, sheet, shift, tail, touches, whole, write } from "./ink";
 
 export const VIEW = "base-pen-test";
 /** What the pages held before and after. The strokes themselves never change, so this costs next to nothing. */
-type Step = { page: number; a: Stroke[]; b: Stroke[] }[];
+type Step = { page: number; a: Stroke[]; b: Stroke[]; layers?: [Layer[], Layer[]] }[];
 type Tool = "pen" | "marker" | "eraser" | "part" | "lasso";
 interface Cache { cv: HTMLCanvasElement; scale: number }
 const MOST = 9e6; // pixels in one page picture; iPadOS refuses canvases above 16.7 million
 const ERASER = 9;
+const INKS: [string, string][] = [["Black", INK], ["Grey", "#8a8a8a"], ["Blue", "#1f4fd8"], ["Red", "#c8281e"], ["Green", "#1d7a3a"]], MARKS: [string, string][] = [["Yellow", YELLOW], ["Grey", "#d2d2d2"], ["Pink", "#ffb3cf"], ["Blue", "#a9d6ff"], ["Green", "#b9ecae"]];
+const PAPERS: [Paper, string][] = [["blank", "Blank"], ["lined", "Lined"], ["squared", "Squared"], ["dotted", "Dotted"]];
 
 export class PenView extends TextFileView {
   private pages: Page[] = [{ strokes: [] }];
@@ -15,7 +17,8 @@ export class PenView extends TextFileView {
   private x = 0; private y = 0; private z = 1; private dpr = 1; private vw = 0; private vh = 0; private left = 0; private top = 0; private placed = false;
   private box!: HTMLElement; private base!: HTMLCanvasElement; private live!: HTMLCanvasElement; private b!: CanvasRenderingContext2D; private l!: CanvasRenderingContext2D;
   private cache = new Map<number, Cache>();
-  private tool: Tool = "pen"; private width = 3; private finger = false; private lead = 16; private way: [number, number, number][] = [];
+  private tool: Tool = "pen"; private rubs: "eraser" | "part" = "eraser"; private width = 3; private ink = INK; private broad = 26; private mark = YELLOW;
+  private layers: Layer[] = empty().layers; private paper: Paper = "blank"; private layer = 0; private menuEl: HTMLElement | null = null; private menuOf = ""; private still = 0; private rest: [number, number] = [0, 0]; private snap: "line" | "shape" | null = null; private finger = false; private lead = 16; private way: [number, number, number][] = [];
   private done: Step[] = []; private undone: Step[] = [];
   // what the pen does now
   private id: number | null = null; private on = 0; private now: Stroke | null = null; private drawn = 0; private rubbing: Stroke[] | null = null; private loop: number[] | null = null;
@@ -32,14 +35,14 @@ export class PenView extends TextFileView {
   getIcon() { return "pen-line"; }
 
   // ---- file ----
-  getViewData() { return this.broken ?? write(this.pages); }
+  getViewData() { return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper }); }
   setViewData(data: string, clear: boolean) {
     this.end(false); this.unselect(); window.clearTimeout(this.saveLater); this.since = 0;
-    try { this.pages = read(data); this.broken = null; }
+    try { const d = read(data); this.pages = d.pages; this.layers = d.layers; this.paper = d.paper; this.broken = null; if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
     catch (e) { this.broken = data; this.pages = [{ strokes: [] }]; new Notice(`This page could not be read (${(e as Error).message}). It is left as it is.`, 0); }
     this.done = []; this.undone = []; this.cache.clear(); if (clear) this.placed = false; this.measure(); this.state();
   }
-  clear() { this.pages = [{ strokes: [] }]; this.broken = null; this.done = []; this.undone = []; this.cache.clear(); }
+  clear() { Object.assign(this, empty()); this.layer = 0; this.broken = null; this.done = []; this.undone = []; this.cache.clear(); }
   private changed() { this.state(); if (this.broken !== null) return; if (!this.since) this.since = performance.now(); this.plan(); }
   /** Saves in a pause of the hand: writing the file in the middle of a word costs a picture. After 10 seconds it does not wait any more. */
   private plan() {
@@ -52,15 +55,12 @@ export class PenView extends TextFileView {
     const el = this.contentEl; el.empty(); el.addClass("bp"); el.closest(".workspace-leaf-content")?.addClass("bp-leaf");
     const bar = el.createDiv({ cls: "bp-bar", attr: { role: "toolbar", "aria-label": "Tools" } });
     const add = (key: string, icon: string, name: string, go: () => void) => { const b = bar.createEl("button", { attr: { "aria-label": name } }); setIcon(b, icon); b.onclick = go; return (this.buttons[key] = b); };
-    const use = (t: Tool) => () => { this.tool = t; this.unselect(); this.state(); }; add("pen", "pen-line", "Pen", use("pen"));
-    for (const w of [2, 3, 5]) { const b = add("w" + w, "circle", ["Thin", "Medium", "Thick"][[2, 3, 5].indexOf(w)], () => { this.width = w; use("pen")(); }); b.empty(); b.createSpan({ cls: "bp-dot" }).setCssStyles({ width: w * 2 + "px", height: w * 2 + "px" }); }
-    add("marker", "highlighter", "Highlighter", use("marker")); add("eraser", "eraser", "Eraser: whole line", use("eraser")); add("part", "circle-dashed", "Eraser: only a part", use("part")); add("lasso", "lasso", "Lasso", use("lasso"));
+    // Tap a tool to take it, tap it again for what it can do.
+    const use = (key: string, t: () => Tool) => () => { const same = this.tool === t(); this.tool = t(); this.unselect(); if (same) this.menu(key); else this.shut(); this.state(); };
+    add("pen", "pen-line", "Pen", use("pen", () => "pen")); add("marker", "highlighter", "Highlighter", use("marker", () => "marker")); add("eraser", "eraser", "Eraser", use("eraser", () => this.rubs)); add("lasso", "lasso", "Lasso", () => { this.tool = "lasso"; this.shut(); this.state(); });
     add("undo", "undo-2", "Undo", () => this.back()); add("redo", "redo-2", "Redo", () => this.again());
-    add("finger", "pointer", "Finger draws", () => { this.finger = !this.finger; this.state(); });
-    add("lead", "zap", "Line ahead", () => { this.lead = this.lead === 0 ? 16 : this.lead === 16 ? 28 : 0; new Notice(["Line ahead: off", "Line ahead: normal", "Line ahead: strong"][[0, 16, 28].indexOf(this.lead)], 2500); this.state(); this.count(); });
-    add("fit", "maximize", "Fit the page", () => { this.placed = false; this.measure(); });
-    add("fill", "waves", "Add 3000 strokes, to test a full page", () => this.fill());
-    add("numbers", "activity", "Numbers", () => { this.panel.toggle(!this.panel.isShown()); this.count(); this.state(); });
+    add("layers", "layers", "Layers", () => this.menu("layers")); add("paper", "notebook-text", "Paper", () => this.menu("paper")); add("more", "ellipsis", "More", () => this.menu("more"));
+    for (const k of ["pen", "marker", "eraser", "layers", "paper", "more"]) this.buttons[k].addClass("has-more");
     this.box = el.createDiv({ cls: "bp-paper" }); this.base = this.box.createEl("canvas"); this.live = this.box.createEl("canvas");
     this.b = this.base.getContext("2d", { alpha: false })!; this.l = this.live.getContext("2d")!;
     this.panel = el.createDiv({ cls: "bp-panel" }); this.panel.hide();
@@ -80,8 +80,48 @@ export class PenView extends TextFileView {
   onResize() { this.measure(); }
   private state() {
     const b = this.buttons; if (!b.pen) return; const mark = (k: string, on: boolean) => { b[k].toggleClass("is-on", on); b[k].setAttribute("aria-pressed", String(on)); };
-    for (const t of ["pen", "marker", "eraser", "part", "lasso"]) mark(t, this.tool === t); for (const w of [2, 3, 5]) mark("w" + w, this.tool === "pen" && this.width === w);
-    mark("finger", this.finger); mark("lead", this.lead > 0); b.lead.toggleClass("is-strong", this.lead > 16); mark("numbers", this.panel.isShown()); (b.undo as HTMLButtonElement).disabled = !this.done.length; (b.redo as HTMLButtonElement).disabled = !this.undone.length;
+    for (const t of ["pen", "marker", "lasso"]) mark(t, this.tool === t); mark("eraser", this.tool === "eraser" || this.tool === "part"); b.pen.setCssStyles({ boxShadow: `inset 0 -4px 0 ${this.ink}` }); b.marker.setCssStyles({ boxShadow: `inset 0 -4px 0 ${this.mark}` });
+    (b.undo as HTMLButtonElement).disabled = !this.done.length; (b.redo as HTMLButtonElement).disabled = !this.undone.length;
+  }
+
+  // ---- what a tool can do ----
+  private shut() { this.menuEl?.remove(); this.menuEl = null; this.menuOf = ""; }
+  private menu(key: string, again = false) {
+    const was = this.menuOf; this.shut(); if (was === key && !again) return; this.menuOf = key; const m = (this.menuEl = this.contentEl.createDiv({ cls: "bp-menu" })), b = this.buttons[key], redo = () => { this.state(); this.menu(key, true); };
+    const title = (t: string) => m.createDiv({ cls: "bp-menu-title", text: t }), row = (t: string, on: boolean, go: () => void, icon = "") => { const x = m.createEl("button", { cls: "bp-row", attr: { "aria-pressed": String(on) } }); if (icon) setIcon(x.createSpan(), icon); x.createSpan({ text: t }); x.toggleClass("is-on", on); x.onclick = go; return x; };
+    const line = () => m.createDiv({ cls: "bp-choices" }), widths = (l: number[], now: number, scale: number, set: (n: number) => void) => { const d = line(); l.forEach((w, i) => { const x = d.createEl("button", { attr: { "aria-label": ["Thin", "Medium", "Thick", "Very thick"][i] } }); x.createSpan({ cls: "bp-dot" }).setCssStyles({ width: w * scale + "px", height: w * scale + "px" }); x.toggleClass("is-on", w === now); x.onclick = () => { set(w); redo(); }; }); };
+    const colours = (l: [string, string][], now: string, set: (c: string) => void) => { const d = line(); for (const [n, c] of l) { const x = d.createEl("button", { attr: { "aria-label": n } }); x.createSpan({ cls: "bp-ink" }).setCssStyles({ background: c }); x.toggleClass("is-on", c === now); x.onclick = () => { set(c); redo(); }; } };
+    if (key === "pen") { title("Pen"); widths([2, 3, 5, 8], this.width, 2, (w) => (this.width = w)); colours(INKS, this.ink, (c) => (this.ink = c)); m.createDiv({ cls: "bp-hint", text: "Hold the pen still at the end: a line gets straight, a circle, box or triangle gets clean." }); }
+    if (key === "marker") { title("Highlighter"); widths([16, 26, 40], this.broad, 0.55, (w) => (this.broad = w)); colours(MARKS, this.mark, (c) => (this.mark = c)); }
+    if (key === "eraser") { title("Eraser"); for (const [t, n] of [["eraser", "Whole line"], ["part", "Only a part"]] as ["eraser" | "part", string][]) row(n, this.rubs === t, () => { this.tool = this.rubs = t; redo(); }); }
+    if (key === "paper") { title("Paper"); for (const [k, n] of PAPERS) row(n, this.paper === k, () => { this.paper = k; this.again2(); this.changed(); redo(); }); }
+    if (key === "layers") {
+      title("Layers"); for (const l of [...this.layers].reverse()) { const d = m.createDiv({ cls: "bp-layer" }), x = d.createEl("button", { cls: "bp-row", text: l.name, attr: { "aria-pressed": String(l.id === this.layer) } }); x.toggleClass("is-on", l.id === this.layer); x.onclick = () => { this.layer = l.id; if (l.off) this.see(l, true); redo(); };
+        const eye = d.createEl("button", { attr: { "aria-label": (l.off ? "Show " : "Hide ") + l.name } }); setIcon(eye, l.off ? "eye-off" : "eye"); eye.onclick = () => { this.see(l, !!l.off); redo(); };
+        const out = d.createEl("button", { attr: { "aria-label": "Delete " + l.name } }); setIcon(out, "trash-2"); (out as HTMLButtonElement).disabled = this.layers.length < 2; out.onclick = () => { this.dropLayer(l); redo(); }; }
+      row("Add a layer", false, () => { const was = this.layers, id = Math.max(...was.map((l) => l.id)) + 1; let n = was.length + 1; while (was.some((l) => l.name === "Layer " + n)) n++; this.layers = [...was, { id, name: "Layer " + n }]; this.layer = id; this.did([{ page: 0, a: this.pages[0].strokes, b: this.pages[0].strokes, layers: [was, this.layers] }]); redo(); }, "plus");
+      m.createDiv({ cls: "bp-hint", text: "You write, erase and lasso only on the marked layer." });
+    }
+    if (key === "more") {
+      title("More"); row("Fit the page", false, () => { this.placed = false; this.measure(); this.shut(); }, "maximize"); row("Finger draws", this.finger, () => { this.finger = !this.finger; redo(); }, "pointer");
+      row("Line ahead: " + ["off", "normal", "strong"][[0, 16, 28].indexOf(this.lead)], this.lead > 0, () => { this.lead = this.lead === 0 ? 16 : this.lead === 16 ? 28 : 0; this.count(); redo(); }, "zap");
+      row("Test: add 3000 strokes", false, () => { this.shut(); this.fill(); }, "waves"); row("Numbers", this.panel.isShown(), () => { this.shut(); this.numbers(); }, "activity");
+    }
+    const top = b.getBoundingClientRect().top - this.contentEl.getBoundingClientRect().top; m.setCssStyles({ top: Math.max(4, Math.min(top, this.contentEl.clientHeight - m.offsetHeight - 4)) + "px" });
+  }
+  private numbers() { this.panel.toggle(!this.panel.isShown()); this.count(); }
+  /** Every page drawn anew. */
+  private again2() { this.unselect(); for (const n of this.cache.keys()) this.redo(n, [0, 0, W, H]); this.paint(true); }
+  private see(l: Layer, on: boolean) { this.layers = this.layers.map((x) => (x.id === l.id ? { id: x.id, name: x.name, ...(on ? {} : { off: 1 as const }) } : x)); this.again2(); this.changed(); }
+  private dropLayer(l: Layer) {
+    const was = this.layers, now = was.filter((x) => x.id !== l.id), step: Step = this.pages.map((g, page) => ({ page, a: g.strokes, b: g.strokes.filter((s) => (s.l ?? 0) !== l.id) })).filter((c) => c.a.length !== c.b.length); let lost = 0;
+    if (!step.length) step.push({ page: 0, a: this.pages[0].strokes, b: this.pages[0].strokes }); step[0].layers = [was, now]; for (const c of step) { lost += c.a.length - c.b.length; this.pages[c.page].strokes = c.b; }
+    this.layers = now; if (this.layer === l.id) this.layer = now[now.length - 1].id; this.again2(); this.did(step); if (lost) new Notice(`${l.name} is deleted with ${lost} ${lost === 1 ? "stroke" : "strokes"}. Undo brings it back.`, 6000);
+  }
+  /** Strokes of the layers you see, lowest first, inside r. */
+  private draw(c: CanvasRenderingContext2D, n: number, r: number[]) {
+    sheet(c, this.paper, r); pen(c); const all = this.pages[n].strokes;
+    for (const l of this.layers) if (!l.off) for (const s of all) if ((s.l ?? 0) === l.id && !this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(c, s);
   }
 
   // ---- what is where ----
@@ -117,8 +157,7 @@ export class PenView extends TextFileView {
   private redo(n: number, r: [number, number, number, number]) {
     const c = this.cache.get(n); if (!c) return; const g = c.cv.getContext("2d", { alpha: false })!, k = c.scale;
     const x = Math.floor(r[0] * k) - 1, y = Math.floor(r[1] * k) - 1, w = Math.ceil(r[2] * k) + 1 - x, h = Math.ceil(r[3] * k) + 1 - y;
-    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.fillStyle = "#fff"; g.fillRect(x, y, w, h); g.setTransform(k, 0, 0, k, 0, 0); pen(g);
-    for (const s of this.pages[n].strokes) if (!this.lifted?.has(s) && s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(g, s);
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.setTransform(k, 0, 0, k, 0, 0); this.draw(g, n, [r[0] - 2 / k, r[1] - 2 / k, r[2] + 2 / k, r[3] + 2 / k]);
     g.restore();
   }
   private paint(sharp: boolean) {
@@ -129,13 +168,11 @@ export class PenView extends TextFileView {
     for (let n = a; n <= e; n++) {
       const px = this.x * d, py = (this.y + this.topOf(n) * z) * d;
       if (lines) {
-        c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, H); c.clip(); c.fillStyle = "#fff"; c.fillRect(0, 0, W, H); pen(c);
-        const l = -this.x / z, t = -this.y / z - this.topOf(n), r = l + this.vw / z, b = t + this.vh / z;
-        for (const s of this.pages[n].strokes) if (!this.lifted?.has(s) && s.box[0] <= r && s.box[2] >= l && s.box[1] <= b && s.box[3] >= t) whole(c, s);
+        c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, H); c.clip(); const l = -this.x / z, t = -this.y / z - this.topOf(n); this.draw(c, n, [l, t, l + this.vw / z, t + this.vh / z]);
         c.restore();
       } else { const p = this.picture(n, sharp); c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(H * z * d)); }
     }
-    this.placeSel(); if (this.now && !this.now.k) { c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c); pieces(c, this.now, 1, count(this.now)); c.restore(); }
+    this.placeSel(); if (this.now && !this.now.k && !this.snap) { c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c, this.now); pieces(c, this.now, 1, count(this.now)); c.restore(); }
   }
   private get around() { return getComputedStyle(document.body).getPropertyValue("color-scheme") === "dark" || document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9"; }
   private aim(c: CanvasRenderingContext2D, n: number) { const k = this.z * this.dpr; c.setTransform(k, 0, 0, k, this.x * this.dpr, (this.y + this.topOf(n) * this.z) * this.dpr); }
@@ -149,7 +186,7 @@ export class PenView extends TextFileView {
   }
   private tip(ahead: number[]) {
     const s = this.now!, k = this.z * this.dpr, n = s.p.length; this.wipe(); if (!n) return;
-    if (s.k) { const g = this.l, oy = (this.y + this.topOf(this.on) * this.z) * this.dpr, ox = this.x * this.dpr; g.save(); this.aim(g, this.on); g.beginPath(); g.rect(0, 0, W, H); g.clip(); band(g, s); g.restore(); this.spot([s.box[0] * k + ox, s.box[2] * k + ox], [s.box[1] * k + oy, s.box[3] * k + oy], 4); return; } const c = this.l; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c); tail(c, s, ahead); c.restore();
+    if (s.k || this.snap) { const g = this.l, oy = (this.y + this.topOf(this.on) * this.z) * this.dpr, ox = this.x * this.dpr; g.save(); this.aim(g, this.on); g.beginPath(); g.rect(0, 0, W, H); g.clip(); if (s.k) band(g, s); else { pen(g, s); whole(g, s); } g.restore(); this.spot([s.box[0] * k + ox, s.box[2] * k + ox], [s.box[1] * k + oy, s.box[3] * k + oy], 4); return; } const c = this.l; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c, s); tail(c, s, ahead); c.restore();
     const xs = [s.p[n - 3]], ys = [s.p[n - 2]]; if (n > 3) { xs.push(s.p[n - 6]); ys.push(s.p[n - 5]); } for (let i = 0; i < ahead.length; i += 2) { xs.push(ahead[i]); ys.push(ahead[i + 1]); }
     const oy = (this.y + this.topOf(this.on) * this.z) * this.dpr; this.spot(xs.map((x) => x * k + this.x * this.dpr), ys.map((y) => y * k + oy), s.w * k + 4);
   }
@@ -170,12 +207,17 @@ export class PenView extends TextFileView {
     if (this.hands.size) { if (this.from && t - this.from.t < 500) { this.x = this.from.x; this.y = this.from.y; this.z = this.from.z; } this.palms += this.hands.size; this.hands.clear(); this.paint(false); }
     window.cancelAnimationFrame(this.glide); this.glide = 0; if (e.pointerType === "pen") this.lastPen = t;
     this.on = this.pageAt((e.clientY - this.top - this.y) / this.z); this.id = e.pointerId; this.kind = e.pointerType; this.seen = 0; this.hold(e);
-    const [x, y] = this.at(e); this.last = [x, y];
+    const [x, y] = this.at(e); this.last = [x, y]; this.shut(); this.snap = null;
     this.unselect(); const back = e.button === 5 || (e.buttons & 32) !== 0;
     if (back || this.tool === "eraser" || this.tool === "part") { this.rubbing = this.pages[this.on].strokes; this.rub([[x, y]]); this.ring(e.clientX - this.left, e.clientY - this.top, this.rubber, false); return; }
     if (this.tool === "lasso") { this.loop = [x, y]; return; }
     this.live.toggleClass("is-marker", this.tool === "marker");
-    this.now = this.tool === "marker" ? fresh(26, 1) : fresh(this.width); this.drawn = 1; this.way = [[x, y, e.timeStamp]]; put(this.now, x, y, this.press(e), 0); this.tip([]); this.time(e, t, 1); this.start = t; this.beat = t; this.watch();
+    const own = this.layers.find((l) => l.id === this.layer)!; if (own.off) this.see(own, true);
+    this.now = this.tool === "marker" ? fresh(this.broad, { k: 1, c: this.mark === YELLOW ? undefined : this.mark, l: this.layer }) : fresh(this.width, { c: this.ink === INK ? undefined : this.ink, l: this.layer }); this.rest = [e.clientX, e.clientY]; this.wait(); this.drawn = 1; this.way = [[x, y, e.timeStamp]]; put(this.now, x, y, this.press(e), 0); this.tip([]); this.time(e, t, 1); this.start = t; this.beat = t; this.watch();
+  }
+  /** Half a second without moving: the line becomes what it was meant to be. */
+  private wait() {
+    window.clearTimeout(this.still); this.still = window.setTimeout(() => { const s = this.now; if (!s || this.snap || this.id === null) return; const f = shape(s); if (!f) return; this.snap = f.line ? "line" : "shape"; this.now = even(s, f.pts); this.live.toggleClass("is-marker", !!s.k); this.paint(true); this.tip([]); }, 480);
   }
   private start = 0; private beat = 0;
   /** Looks for frames that came late while writing. */
@@ -192,9 +234,11 @@ export class PenView extends TextFileView {
     const all = e.getCoalescedEvents?.() ?? [], list = all.length ? all : [e]; this.seen += list.length;
     if (this.rubbing) { this.rub(list.map((q) => this.at(q))); this.ring(e.clientX - this.left, e.clientY - this.top, this.rubber, false); return; }
     if (this.loop) { for (const q of list) this.loop.push(...this.at(q)); this.rope(); return; }
-    const s = this.now; if (!s) return; let more = false;
+    let s = this.now; if (!s) return; let more = false;
+    if (this.snap) { if (this.snap === "line") { const [x, y] = this.at(e); this.now = even(s, [[s.p[0], s.p[1]], [x, y]]); this.tip([]); } return; }
+    if (Math.hypot(e.clientX - this.rest[0], e.clientY - this.rest[1]) > 4) { this.rest = [e.clientX, e.clientY]; this.wait(); }
     for (const q of list) { const [x, y] = this.at(q); more = put(s, x, y, this.press(q), 0.35 / this.z) || more; }
-    if (more && !s.k) { const c = this.b; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c); pieces(c, s, this.drawn, count(s)); c.restore(); this.drawn = count(s); }
+    if (more && !s.k) { const c = this.b; c.save(); this.aim(c, this.on); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c, s); pieces(c, s, this.drawn, count(s)); c.restore(); this.drawn = count(s); }
     for (const q of list) { const [x, y] = this.at(q); this.way.push([x, y, q.timeStamp]); } if (this.way.length > 40) this.way.splice(0, 20);
     this.tip(expect(this.way, this.lead)); this.time(e, t, list.length);
   }
@@ -206,10 +250,12 @@ export class PenView extends TextFileView {
   }
   /** The stroke counts from here on. A stroke that iPadOS breaks off is kept too: what you wrote is never thrown away. */
   private end(user: boolean) {
-    const s = this.now, r = this.rubbing, n = this.on, o = this.loop; this.id = null; this.now = null; this.rubbing = null; this.loop = null; if (this.l) this.wipe();
+    const s = this.now, r = this.rubbing, n = this.on, o = this.loop, snap = this.snap; window.clearTimeout(this.still); this.snap = null; this.id = null; this.now = null; this.rubbing = null; this.loop = null; if (this.l) this.wipe();
     if (r) { if (r !== this.pages[n].strokes) this.did([{ page: n, a: r, b: this.pages[n].strokes }]); return; } if (o) { if (user) this.select(n, o); return; } if (!s?.p.length) return;
-    const was = this.pages[n].strokes; this.pages[n].strokes = [...was, s]; const c = this.b; c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c); if (s.k) whole(c, s); else tail(c, s); c.restore();
+    const was = this.pages[n].strokes; this.pages[n].strokes = [...was, s]; const c = this.b; c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, H); c.clip(); pen(c, s); if (s.k || snap) whole(c, s); else tail(c, s); c.restore();
+    const under = this.layers.slice(this.layers.findIndex((l) => l.id === (s.l ?? 0)) + 1).some((l) => !l.off);
     const p = this.cache.get(n); if (p) { const g = p.cv.getContext("2d", { alpha: false })!; g.setTransform(p.scale, 0, 0, p.scale, 0, 0); pen(g); whole(g, s); }
+    if (under) this.fresh(n, s.box); // it lies beneath other layers
     const ms = performance.now() - this.start; if (user && ms > 150) this.rate.push((this.seen / ms) * 1000);
     if (n === this.pages.length - 1) { this.pages.push({ strokes: [] }); this.look(); }
     this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
@@ -233,16 +279,16 @@ export class PenView extends TextFileView {
     const part = this.tool === "part", n = this.on, was = this.pages[n].strokes, hit: Stroke[] = []; let list = was;
     for (const [x, y] of way) {
       const [a, b] = this.last; this.last = [x, y]; let next: Stroke[] | null = null;
-      for (let i = 0; i < list.length; i++) { const s = list[i], left = part ? cut(s, a, b, x, y, 7) : touches(s, a, b, x, y, ERASER) ? [] : null; if (left) { next ??= list.slice(0, i); next.push(...left); hit.push(s); } else next?.push(s); }
+      for (let i = 0; i < list.length; i++) { const s = list[i], left = (s.l ?? 0) !== this.layer ? null : part ? cut(s, a, b, x, y, 7) : touches(s, a, b, x, y, ERASER) ? [] : null; if (left) { next ??= list.slice(0, i); next.push(...left); hit.push(s); } else next?.push(s); }
       if (next) list = next;
     }
     if (hit.length) { this.pages[n].strokes = list; this.fresh(n, around(hit)); }
   }
   private fresh(n: number, box: Box) { this.redo(n, box); this.paint(true); }
   private turn(s: Step, back: boolean) {
-    this.unselect();
+    this.unselect(); const y = s[0]?.layers; if (y) { this.layers = back ? y[0] : y[1]; if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
     for (const c of s) { const from = back ? c.b : c.a, to = back ? c.a : c.b, x = new Set(from), y = new Set(to); this.pages[c.page].strokes = to; const d = [...from.filter((q) => !y.has(q)), ...to.filter((q) => !x.has(q))]; if (d.length) this.redo(c.page, around(d)); }
-    this.paint(true); this.changed();
+    if (y) this.again2(); else this.paint(true); this.changed(); if (this.menuOf === "layers") this.menu("layers", true);
   }
   back() { this.end(false); const s = this.done.pop(); if (!s) return; this.undone.push(s); this.turn(s, true); }
   again() { this.end(false); const s = this.undone.pop(); if (!s) return; this.done.push(s); this.turn(s, false); }
@@ -255,7 +301,7 @@ export class PenView extends TextFileView {
     for (let i = 0; i < l.length; i += 2) { const x = l[i] * k + this.x * this.dpr, y = l[i + 1] * k + oy; xs.push(x); ys.push(y); c.lineTo(x, y); } c.stroke(); c.restore();
     this.dirty = [0, 0, 0, 0]; this.dirty = [Math.max(0, xs.reduce((a, b) => Math.min(a, b)) - 6), Math.max(0, ys.reduce((a, b) => Math.min(a, b)) - 6), xs.reduce((a, b) => Math.max(a, b)) + 6, ys.reduce((a, b) => Math.max(a, b)) + 6];
   }
-  private select(n: number, loop: number[]) { const list = loop.length < 8 ? [] : this.pages[n].strokes.filter((s) => inside(s, loop)); if (list.length) this.hold2(n, list); }
+  private select(n: number, loop: number[]) { const list = loop.length < 8 ? [] : this.pages[n].strokes.filter((s) => (s.l ?? 0) === this.layer && inside(s, loop)); if (list.length) this.hold2(n, list); }
   private hold2(n: number, list: Stroke[]) {
     this.unselect(); const el = this.box.createDiv({ cls: "bp-sel" }), bar = el.createDiv({ cls: "bp-sel-bar" }), size = el.createDiv({ cls: "bp-sel-size", attr: { "aria-label": "Size" } });
     const s = (this.sel = { page: n, list, box: around(list), el, dx: 0, dy: 0, size: 1 });
@@ -295,7 +341,7 @@ export class PenView extends TextFileView {
   // ---- numbers ----
   private fill() {
     if (this.broken !== null) return; this.unselect(); const n = this.pageAt((this.vh / 2 - this.y) / this.z), was = this.pages[n].strokes, add: Stroke[] = [];
-    for (let i = 0; i < 3000; i++) { const s = fresh(2), x = 50 + (i % 60) * 15, y = 60 + Math.floor(i / 60) * 26, q = i * 1.7; for (let k = 0; k < 24; k++) put(s, x + k * 0.5 + Math.sin(k * 0.9 + q) * 3, y + Math.cos(k * 0.7 + q) * 7, 0.4 + 0.3 * Math.sin(k / 4), 0); add.push(s); }
+    for (let i = 0; i < 3000; i++) { const s = fresh(2, { l: this.layer }), x = 50 + (i % 60) * 15, y = 60 + Math.floor(i / 60) * 26, q = i * 1.7; for (let k = 0; k < 24; k++) put(s, x + k * 0.5 + Math.sin(k * 0.9 + q) * 3, y + Math.cos(k * 0.7 + q) * 7, 0.4 + 0.3 * Math.sin(k / 4), 0); add.push(s); }
     this.pages[n].strokes = [...was, ...add]; if (n === this.pages.length - 1) this.pages.push({ strokes: [] }); this.redo(n, [0, 0, W, H]); this.paint(true); this.did([{ page: n, a: was, b: this.pages[n].strokes }]); new Notice("3000 strokes added. Now write on this page: does it still feel the same? Undo takes them away.", 8000);
   }
   private report(): string[] {

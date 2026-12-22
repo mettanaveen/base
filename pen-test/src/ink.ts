@@ -1,6 +1,11 @@
 /** One stroke: x, y and pressure (0 to 1) after each other, in page units. */
-export interface Stroke { /** 1: highlighter */ k?: 1; w: number; p: number[]; box: [number, number, number, number]; text?: string }
+export interface Look { /** 1: highlighter */ k?: 1; /** colour */ c?: string; /** layer */ l?: number }
+export interface Stroke extends Look { w: number; p: number[]; box: [number, number, number, number]; text?: string }
 export interface Page { strokes: Stroke[] }
+export interface Layer { id: number; name: string; off?: 1 }
+export type Paper = "blank" | "lined" | "squared" | "dotted";
+export interface Doc { pages: Page[]; layers: Layer[]; paper: Paper }
+export const empty = (): Doc => ({ pages: [{ strokes: [] }], layers: [{ id: 0, name: "Layer 1" }], paper: "blank" });
 export const W = 1000, H = 1414, GAP = 24;
 
 /** Line width at point i: a light touch is thin, a firm one thick. */
@@ -19,7 +24,7 @@ export function put(s: Stroke, x: number, y: number, force: number, least: numbe
   if (x - r < b[0]) b[0] = x - r; if (y - r < b[1]) b[1] = y - r; if (x + r > b[2]) b[2] = x + r; if (y + r > b[3]) b[3] = y + r;
   return true;
 }
-export const fresh = (w: number, k?: 1): Stroke => ({ ...(k ? { k } : {}), w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
+export const fresh = (w: number, o: Look = {}): Stroke => ({ ...(o.k ? { k: 1 as const } : {}), ...(o.c ? { c: o.c } : {}), ...(o.l ? { l: o.l } : {}), w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
 
 /** Draws the pieces that end at points from..to-1. A piece runs from middle to middle, so later points never change it. */
 export function pieces(c: CanvasRenderingContext2D, s: Stroke, from: number, to: number) {
@@ -48,15 +53,25 @@ export function tail(c: CanvasRenderingContext2D, s: Stroke, ahead: number[] = [
 export const YELLOW = "#ffe45c";
 /** The highlighter in one go: laid over itself in pieces it would get darker. */
 export function band(c: CanvasRenderingContext2D, s: Stroke) {
-  const p = s.p, n = p.length; c.lineWidth = s.w; c.strokeStyle = YELLOW; c.lineCap = "round"; c.beginPath(); c.moveTo(p[0], p[1]);
+  const p = s.p, n = p.length; c.lineWidth = s.w; c.strokeStyle = s.c ?? YELLOW; c.lineCap = "round"; c.beginPath(); c.moveTo(p[0], p[1]);
   for (let i = 3; i < n; i += 3) c.quadraticCurveTo(p[i - 3], p[i - 2], (p[i - 3] + p[i]) / 2, (p[i - 2] + p[i + 1]) / 2);
   c.lineTo(p[n - 3] + (n === 3 ? 0.01 : 0), p[n - 2]); c.stroke();
 }
 export function whole(c: CanvasRenderingContext2D, s: Stroke) {
-  if (!s.k) { pieces(c, s, 1, count(s)); tail(c, s); return; }
+  if (!s.k) { c.strokeStyle = c.fillStyle = s.c ?? INK; pieces(c, s, 1, count(s)); tail(c, s); return; }
   c.save(); c.globalCompositeOperation = "multiply"; band(c, s); c.restore(); // ink under it stays black
 }
-export function pen(c: CanvasRenderingContext2D) { c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = c.fillStyle = "#111"; }
+export const INK = "#111";
+export function pen(c: CanvasRenderingContext2D, s?: Stroke) { c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = c.fillStyle = s?.c ?? INK; }
+const STEP = 40;
+/** The lines of the paper inside r. They are not ink: rubber and lasso leave them alone. */
+export function sheet(c: CanvasRenderingContext2D, kind: Paper, r: number[]) {
+  c.fillStyle = "#fff"; c.fillRect(0, 0, W, H); if (kind === "blank") return;
+  const a = Math.max(1, Math.floor(r[1] / STEP)), b = Math.min(Math.ceil(H / STEP) - 1, Math.ceil(r[3] / STEP)), l = Math.max(1, Math.floor(r[0] / STEP)), m = Math.min(W / STEP - 1, Math.ceil(r[2] / STEP));
+  if (kind === "dotted") { c.fillStyle = "#b5b5b5"; for (let y = a; y <= b; y++) for (let x = l; x <= m; x++) c.fillRect(x * STEP - 1, y * STEP - 1, 2, 2); return; }
+  c.strokeStyle = "#dadada"; c.lineWidth = 1; c.beginPath();
+  for (let y = a; y <= b; y++) { c.moveTo(0, y * STEP); c.lineTo(W, y * STEP); } if (kind === "squared") for (let x = l; x <= m; x++) { c.moveTo(x * STEP, 0); c.lineTo(x * STEP, H); } c.stroke();
+}
 
 /** Does the line a-b come within r of the stroke? */
 export function touches(s: Stroke, ax: number, ay: number, bx: number, by: number, r: number): boolean {
@@ -79,17 +94,20 @@ function cross(a: number, b: number, c: number, d: number, e: number, f: number,
 }
 
 // A stroke's text is made once, so saving a full notebook does not hold up the pen.
-export const write = (pages: Page[]) => `{"base-pen":1,"pages":[${pages.map((g) => `\n[${g.strokes.map((s) => (s.text ??= `{${s.k ? '"k":1,' : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}\n]}\n`;
-export function read(text: string): Page[] {
-  if (!text.trim()) return [{ strokes: [] }];
+export const write = (d: Doc) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},"pages":[${d.pages.map((g) => `\n[${g.strokes.map((s) => (s.text ??= `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}\n]}\n`;
+export function read(text: string): Doc {
+  if (!text.trim()) return empty();
   const d = JSON.parse(text); if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
   const pages = d.pages.map((g: any[]) => ({ strokes: g.map((x) => {
     if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n: unknown) => typeof n !== "number")) throw new Error("a stroke is damaged");
-    const s = fresh(x.w, x.k === 1 ? 1 : undefined); s.p = x.p; const b = s.box;
+    const s = fresh(x.w, { k: x.k === 1 ? 1 : undefined, c: /^#[0-9a-f]{3,6}$/i.test(x.c) ? x.c : undefined, l: Number.isInteger(x.l) ? x.l : undefined }); s.p = x.p; const b = s.box;
     for (let i = 0; i < s.p.length; i += 3) { b[0] = Math.min(b[0], s.p[i] - s.w); b[1] = Math.min(b[1], s.p[i + 1] - s.w); b[2] = Math.max(b[2], s.p[i] + s.w); b[3] = Math.max(b[3], s.p[i + 1] + s.w); }
     return s;
   }) }));
-  return pages.length ? pages : [{ strokes: [] }];
+  const layers: Layer[] = (Array.isArray(d.layers) ? d.layers : []).filter((l: any) => Number.isInteger(l?.id)).map((l: any) => ({ id: l.id, name: String(l.name ?? "Layer"), ...(l.off ? { off: 1 as const } : {}) }));
+  if (!layers.length) layers.push({ id: 0, name: "Layer 1" });
+  for (const g of pages) for (const s of g.strokes as Stroke[]) if (!layers.some((l) => l.id === (s.l ?? 0))) layers.push({ id: s.l ?? 0, name: "Layer " + (layers.length + 1) }); // never ink that nobody can see
+  return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted"].includes(d.paper) ? d.paper : "blank" };
 }
 
 /**
@@ -111,8 +129,8 @@ export function expect(l: [number, number, number][], ms: number): number[] {
 export function cut(s: Stroke, ax: number, ay: number, bx: number, by: number, r: number): Stroke[] | null {
   if (!touches(s, ax, ay, bx, by, r)) return null;
   r += s.w / 2; // the ends are round: without this a wide line would close the gap again
-  const p = s.p, out: Stroke[] = []; let now = fresh(s.w, s.k), gone = false;
-  const add = (x: number, y: number, f: number) => { if (far(x, y, ax, ay, bx, by) <= r) { gone = true; if (now.p.length > 3) out.push(now); if (now.p.length) now = fresh(s.w, s.k); } else keep(now, x, y, f); };
+  const p = s.p, out: Stroke[] = []; let now = fresh(s.w, s), gone = false;
+  const add = (x: number, y: number, f: number) => { if (far(x, y, ax, ay, bx, by) <= r) { gone = true; if (now.p.length > 3) out.push(now); if (now.p.length) now = fresh(s.w, s); } else keep(now, x, y, f); };
   add(p[0], p[1], p[2]);
   for (let i = 3; i < p.length; i += 3) {
     const x = p[i - 3], y = p[i - 2], l = Math.hypot(p[i] - x, p[i + 1] - y), near = Math.min(far(x, y, ax, ay, bx, by), far(p[i], p[i + 1], ax, ay, bx, by), far(ax, ay, x, y, p[i], p[i + 1]), far(bx, by, x, y, p[i], p[i + 1])) <= r + 1 || cross(x, y, p[i], p[i + 1], ax, ay, bx, by);
@@ -127,7 +145,7 @@ function keep(s: Stroke, x: number, y: number, f: number) {
 }
 /** The same stroke in another place and size. */
 export function shift(s: Stroke, f: (x: number, y: number) => [number, number], size: number): Stroke {
-  const n = fresh(Math.round(s.w * size * 100) / 100, s.k); for (let i = 0; i < s.p.length; i += 3) { const [x, y] = f(s.p[i], s.p[i + 1]); keep(n, x, y, s.p[i + 2]); } return n;
+  const n = fresh(Math.round(s.w * size * 100) / 100, s); for (let i = 0; i < s.p.length; i += 3) { const [x, y] = f(s.p[i], s.p[i + 1]); keep(n, x, y, s.p[i + 2]); } return n;
 }
 /** Most of the stroke lies inside the drawn loop. */
 export function inside(s: Stroke, loop: number[]): boolean {
@@ -139,3 +157,25 @@ export function inside(s: Stroke, loop: number[]): boolean {
 }
 export type Box = [number, number, number, number];
 export const around = (l: Iterable<Stroke>): Box => { const b: Box = [1e9, 1e9, -1e9, -1e9]; for (const s of l) { b[0] = Math.min(b[0], s.box[0]); b[1] = Math.min(b[1], s.box[1]); b[2] = Math.max(b[2], s.box[2]); b[3] = Math.max(b[3], s.box[3]); } return b; };
+
+/** Pen held still at the end: what was meant? A line, a triangle, a box, a circle, or nothing (null). */
+export function shape(s: Stroke): { line: boolean; pts: [number, number][] } | null {
+  const p: [number, number][] = []; for (let i = 0; i < s.p.length; i += 3) p.push([s.p[i], s.p[i + 1]]); const n = p.length; if (n < 4) return null;
+  let long = 0; for (let i = 1; i < n; i++) long += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+  const a = p[0], z = p[n - 1], gap = Math.hypot(z[0] - a[0], z[1] - a[1]); if (long < 25) return null;
+  if (gap > long * 0.88 && p.every(([x, y]) => far(x, y, a[0], a[1], z[0], z[1]) < 4 + gap * 0.07)) return { line: true, pts: [a, z] };
+  if (gap > Math.max(20, long * 0.22)) return null;
+  const xs = p.map((q) => q[0]), ys = p.map((q) => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), w = x1 - x0, h = y1 - y0; if (w < 12 || h < 12) return null;
+  const size = Math.hypot(w, h), off = (d: (x: number, y: number) => number) => p.reduce((m, [x, y]) => m + d(x, y), 0) / n / size, edge = (c: [number, number][]) => (x: number, y: number) => Math.min(...c.map((q, i) => { const o = c[(i + 1) % c.length]; return far(x, y, q[0], q[1], o[0], o[1]); }));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, box: [number, number][] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  // The biggest triangle in it: far corners from each other.
+  let b = a, c = a, m = -1; for (const q of p) { const d = Math.hypot(q[0] - cx, q[1] - cy); if (d > m) { m = d; b = q; } } m = -1; for (const q of p) { const d = Math.hypot(q[0] - b[0], q[1] - b[1]); if (d > m) { m = d; c = q; } } let t = a; m = -1; for (const q of p) { const d = far(q[0], q[1], b[0], b[1], c[0], c[1]); if (d > m) { m = d; t = q; } }
+  const tri: [number, number][] = [b, c, t], round = off((x, y) => { const g = Math.hypot((x - cx) / (w / 2), (y - cy) / (h / 2)); return g < 0.01 ? size : Math.abs(1 - 1 / g) * Math.hypot(x - cx, y - cy); }), all: [number, string][] = [[round, "o"], [off(edge(box)), "b"], [off(edge(tri)), "t"]], best = all.sort((u, v) => u[0] - v[0])[0];
+  if (best[0] > 0.05) return null;
+  if (best[1] === "o") { const same = Math.abs(w - h) < 0.12 * Math.max(w, h), rx = same ? (w + h) / 4 : w / 2, ry = same ? (w + h) / 4 : h / 2; return { line: false, pts: Array.from({ length: 73 }, (_, i) => [cx + rx * Math.cos((i / 36) * Math.PI), cy + ry * Math.sin((i / 36) * Math.PI)]) }; }
+  const k = best[1] === "b" ? box : tri; return { line: false, pts: [...k, k[0]] };
+}
+/** An even line through these points. Corners stand three times, which keeps them sharp. */
+export function even(like: Stroke, pts: [number, number][], round = pts.length > 10): Stroke {
+  const s = fresh(like.w, like); pts.forEach(([x, y], i) => { const o = pts[i - 1]; if (o && !round) { const n = Math.ceil(Math.hypot(x - o[0], y - o[1]) / 12); for (let k = 1; k < n; k++) keep(s, o[0] + ((x - o[0]) * k) / n, o[1] + ((y - o[1]) * k) / n, 0.5); } for (let k = 0; k < (round ? 1 : 3); k++) keep(s, x, y, 0.5); }); return s;
+}
