@@ -1,4 +1,4 @@
-# Base Desk 0.2.9
+# Base Desk 0.2.10
 
 One black and white desk in Obsidian for notebooks, drawings, reading, meetings, tasks, projects and AI. It needs Obsidian 1.13 or newer.
 
@@ -9,11 +9,11 @@ FineNotes (notebooks, pen, PDF markup), Excalidraw (boards), TaskNotes (repeats,
 Works on iPad, iPhone, Android phones and tablets, Windows, Mac and Linux. Android has been tested in simulation only; reports are welcome.
 
 1. Back up your vault.
-2. Download `base-desk-0.2.9.zip` from [Releases](https://github.com/mettanaveen/base/releases) and unzip it. You need the folder `base-desk` inside it.
+2. **[Download base-desk.zip](https://github.com/mettanaveen/base/raw/main/download/base-desk.zip)** and unzip it. You get a folder named `base-desk`.
 3. Put that folder in your vault, under `.obsidian/plugins/`. Make the `plugins` folder if it is not there.
    - **Computer:** `.obsidian` is a hidden folder; turn on hidden files to see it.
    - **Android:** turn on "Show hidden files" in the file app. The vault must be in device storage, not app storage.
-   - **iPad and iPhone:** the Files app does not show `.obsidian`. Let your sync bring the folder, or use the free app iSH: put the unzipped `base-desk-0.2.9` folder in your vault, then run `mkdir -p /mnt/v`, `mount -t ios . /mnt/v` (choose your vault), `cd /mnt/v` and `cp -r base-desk-0.2.9/base-desk .obsidian/plugins/`.
+   - **iPad and iPhone:** the Files app does not show `.obsidian`. Let your sync bring the folder, or use the free app iSH: put the unzipped `base-desk` folder in your vault, then run `mkdir -p /mnt/v`, `mount -t ios . /mnt/v` (choose your vault), `cd /mnt/v`, `mkdir -p .obsidian/plugins`, `cp -r base-desk .obsidian/plugins/` and `rm -r base-desk`.
 4. Close Obsidian fully and open it again. In Settings, Community plugins, turn on **Base Desk**.
 5. If you have FineNotes, Excalidraw, TaskNotes or Git as separate plugins, turn them **off**, but do not uninstall them: that would delete the pens and settings Base Desk goes on using.
 

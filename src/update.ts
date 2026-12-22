@@ -2,7 +2,7 @@ import { Modal, Notice, normalizePath, requestUrl } from "obsidian";
 import type BaseDesk from "./main";
 import { unzip } from "./bring";
 
-const HOME = "mettanaveen/base", NAMES = ["main.js", "styles.css", "manifest.json"] as const;
+const HOME = "mettanaveen/base", FROM = `https://raw.githubusercontent.com/${HOME}/main/download`, NAMES = ["main.js", "styles.css", "manifest.json"] as const;
 type Parts = Record<(typeof NAMES)[number], ArrayBuffer>;
 const newer = (a: string, b: string) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 
@@ -38,12 +38,11 @@ export class UpdateSheet extends Modal {
     const out = {} as Parts; for (const n of NAMES) { const f = files.find((x) => x.name === n); if (!f) throw new Error("Choose the zip, or main.js, styles.css and manifest.json together."); out[n] = await f.arrayBuffer(); } return out;
   }
   private async fromWeb(say: (t: string) => void): Promise<Parts | null> {
-    say("Looking on GitHub…"); const r = await requestUrl({ url: `https://api.github.com/repos/${HOME}/releases/latest`, throw: false });
+    say("Looking on GitHub…"); const now = "?t=" + Date.now(), r = await requestUrl({ url: `${FROM}/manifest.json${now}`, throw: false });
     if (r.status === 404) throw new Error("There is no download on GitHub yet."); if (r.status !== 200) throw new Error("GitHub did not answer. Try again later.");
-    const tag = String(r.json.tag_name ?? "").replace(/^v/, ""), zip = (r.json.assets ?? []).find((a: any) => /^base-desk.*\.zip$/.test(a.name));
-    if (!newer(tag, this.p.manifest.version)) { say(`You have the newest version. GitHub has ${tag}.`); return null; }
-    if (!zip || !String(zip.browser_download_url).startsWith(`https://github.com/${HOME}/`)) throw new Error("The download on GitHub has no zip.");
-    say(`Downloading ${tag}…`); return this.fromZip((await requestUrl(zip.browser_download_url)).arrayBuffer);
+    const v = String(JSON.parse(r.text).version ?? "");
+    if (!newer(v, this.p.manifest.version)) { say(`You have the newest version. GitHub has ${v}.`); return null; }
+    say(`Downloading ${v}…`); return this.fromZip((await requestUrl(`${FROM}/base-desk.zip${now}`)).arrayBuffer);
   }
   /** The old files come back if anything goes wrong while writing. */
   private async put(got: Parts, say: (t: string) => void): Promise<string> {

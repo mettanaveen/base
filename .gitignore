@@ -6,3 +6,4 @@ node_modules/
 /dictionary/
 /shots/
 /final-*.png
+!/download/*.zip
