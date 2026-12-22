@@ -1,0 +1,83 @@
+/** One stroke: x, y and pressure (0 to 1) after each other, in page units. */
+export interface Stroke { w: number; p: number[]; box: [number, number, number, number]; text?: string }
+export interface Page { strokes: Stroke[] }
+export const W = 1000, H = 1414, GAP = 24;
+
+/** Line width at point i: a light touch is thin, a firm one thick. */
+const wide = (s: Stroke, i: number) => s.w * (0.35 + 1.15 * s.p[i * 3 + 2]);
+export const count = (s: Stroke) => s.p.length / 3;
+
+/** Adds a point. False when the pen has not really moved. */
+export function put(s: Stroke, x: number, y: number, force: number, least: number): boolean {
+  const n = s.p.length;
+  if (n) {
+    if (Math.hypot(x - s.p[n - 3], y - s.p[n - 2]) < least) return false;
+    force = s.p[n - 1] + (force - s.p[n - 1]) * 0.4; // pressure jumps would show as beads
+  }
+  s.p.push(Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(force * 1000) / 1000);
+  const r = s.w, b = s.box;
+  if (x - r < b[0]) b[0] = x - r; if (y - r < b[1]) b[1] = y - r; if (x + r > b[2]) b[2] = x + r; if (y + r > b[3]) b[3] = y + r;
+  return true;
+}
+export const fresh = (w: number): Stroke => ({ w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
+
+/** Draws the pieces that end at points from..to-1. A piece runs from middle to middle, so later points never change it. */
+export function pieces(c: CanvasRenderingContext2D, s: Stroke, from: number, to: number) {
+  const p = s.p; let was = 0;
+  for (let i = Math.max(1, from); i < to; i++) {
+    const a = (i - 1) * 3, b = i * 3, w = wide(s, i - 1);
+    // Pieces of nearly the same width go in one line: ends laid over each other would show as knots.
+    if (!was || Math.abs(w - was) > was * 0.02) {
+      if (was) c.stroke(); c.lineWidth = was = w; c.beginPath();
+      if (i === 1) c.moveTo(p[0], p[1]); else c.moveTo((p[a - 3] + p[a]) / 2, (p[a - 2] + p[a + 1]) / 2);
+    }
+    c.quadraticCurveTo(p[a], p[a + 1], (p[a] + p[b]) / 2, (p[a + 1] + p[b + 1]) / 2);
+  }
+  if (was) c.stroke();
+}
+/** The last half piece, up to the tip, and on to where the pen is expected to be. */
+export function tail(c: CanvasRenderingContext2D, s: Stroke, ahead: number[] = []) {
+  const p = s.p, n = p.length; if (!n) return;
+  const r = wide(s, n / 3 - 1);
+  if (n === 3 && !ahead.length) { c.beginPath(); c.arc(p[0], p[1], r / 2, 0, 7); c.fill(); return; }
+  c.lineWidth = r; c.beginPath();
+  if (n > 3) c.moveTo((p[n - 6] + p[n - 3]) / 2, (p[n - 5] + p[n - 2]) / 2); else c.moveTo(p[0], p[1]);
+  c.lineTo(p[n - 3], p[n - 2]); for (let i = 0; i < ahead.length; i += 2) c.lineTo(ahead[i], ahead[i + 1]);
+  c.stroke();
+}
+export function whole(c: CanvasRenderingContext2D, s: Stroke) { pieces(c, s, 1, count(s)); tail(c, s); }
+export function pen(c: CanvasRenderingContext2D) { c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = c.fillStyle = "#111"; }
+
+/** Does the line a-b come within r of the stroke? */
+export function touches(s: Stroke, ax: number, ay: number, bx: number, by: number, r: number): boolean {
+  const b = s.box; if (Math.max(ax, bx) + r < b[0] || Math.min(ax, bx) - r > b[2] || Math.max(ay, by) + r < b[1] || Math.min(ay, by) - r > b[3]) return false;
+  const p = s.p, near = r + s.w / 2;
+  if (p.length === 3) return far(p[0], p[1], ax, ay, bx, by) <= near;
+  for (let i = 3; i < p.length; i += 3) {
+    const x = p[i - 3], y = p[i - 2], u = p[i], v = p[i + 1];
+    if (cross(x, y, u, v, ax, ay, bx, by) || Math.min(far(x, y, ax, ay, bx, by), far(u, v, ax, ay, bx, by), far(ax, ay, x, y, u, v), far(bx, by, x, y, u, v)) <= near) return true;
+  }
+  return false;
+}
+function far(x: number, y: number, ax: number, ay: number, bx: number, by: number) {
+  const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l)) : 0;
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+}
+function cross(a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) {
+  const side = (x: number, y: number, u: number, v: number, s: number, t: number) => (u - x) * (t - y) - (v - y) * (s - x);
+  return side(a, b, c, d, e, f) * side(a, b, c, d, g, h) < 0 && side(e, f, g, h, a, b) * side(e, f, g, h, c, d) < 0;
+}
+
+// A stroke's text is made once, so saving a full notebook does not hold up the pen.
+export const write = (pages: Page[]) => `{"base-pen":1,"pages":[${pages.map((g) => `\n[${g.strokes.map((s) => (s.text ??= `{"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}\n]}\n`;
+export function read(text: string): Page[] {
+  if (!text.trim()) return [{ strokes: [] }];
+  const d = JSON.parse(text); if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
+  const pages = d.pages.map((g: any[]) => ({ strokes: g.map((x) => {
+    if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n: unknown) => typeof n !== "number")) throw new Error("a stroke is damaged");
+    const s = fresh(x.w); s.p = x.p; const b = s.box;
+    for (let i = 0; i < s.p.length; i += 3) { b[0] = Math.min(b[0], s.p[i] - s.w); b[1] = Math.min(b[1], s.p[i + 1] - s.w); b[2] = Math.max(b[2], s.p[i] + s.w); b[3] = Math.max(b[3], s.p[i + 1] + s.w); }
+    return s;
+  }) }));
+  return pages.length ? pages : [{ strokes: [] }];
+}

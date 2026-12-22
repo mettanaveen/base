@@ -1,0 +1,896 @@
+/* Base Pen test. Own code, nothing packed inside. */
+"use strict";
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// src/main.ts
+var main_exports = {};
+__export(main_exports, {
+  default: () => BasePen
+});
+module.exports = __toCommonJS(main_exports);
+var import_obsidian2 = require("obsidian");
+
+// src/view.ts
+var import_obsidian = require("obsidian");
+
+// src/ink.ts
+var W = 1e3;
+var H = 1414;
+var GAP = 24;
+var wide = (s, i) => s.w * (0.35 + 1.15 * s.p[i * 3 + 2]);
+var count = (s) => s.p.length / 3;
+function put(s, x, y, force, least) {
+  const n = s.p.length;
+  if (n) {
+    if (Math.hypot(x - s.p[n - 3], y - s.p[n - 2]) < least) return false;
+    force = s.p[n - 1] + (force - s.p[n - 1]) * 0.4;
+  }
+  s.p.push(Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(force * 1e3) / 1e3);
+  const r = s.w, b = s.box;
+  if (x - r < b[0]) b[0] = x - r;
+  if (y - r < b[1]) b[1] = y - r;
+  if (x + r > b[2]) b[2] = x + r;
+  if (y + r > b[3]) b[3] = y + r;
+  return true;
+}
+var fresh = (w) => ({ w, p: [], box: [1e9, 1e9, -1e9, -1e9] });
+function pieces(c, s, from, to) {
+  const p = s.p;
+  let was = 0;
+  for (let i = Math.max(1, from); i < to; i++) {
+    const a = (i - 1) * 3, b = i * 3, w = wide(s, i - 1);
+    if (!was || Math.abs(w - was) > was * 0.02) {
+      if (was) c.stroke();
+      c.lineWidth = was = w;
+      c.beginPath();
+      if (i === 1) c.moveTo(p[0], p[1]);
+      else c.moveTo((p[a - 3] + p[a]) / 2, (p[a - 2] + p[a + 1]) / 2);
+    }
+    c.quadraticCurveTo(p[a], p[a + 1], (p[a] + p[b]) / 2, (p[a + 1] + p[b + 1]) / 2);
+  }
+  if (was) c.stroke();
+}
+function tail(c, s, ahead = []) {
+  const p = s.p, n = p.length;
+  if (!n) return;
+  const r = wide(s, n / 3 - 1);
+  if (n === 3 && !ahead.length) {
+    c.beginPath();
+    c.arc(p[0], p[1], r / 2, 0, 7);
+    c.fill();
+    return;
+  }
+  c.lineWidth = r;
+  c.beginPath();
+  if (n > 3) c.moveTo((p[n - 6] + p[n - 3]) / 2, (p[n - 5] + p[n - 2]) / 2);
+  else c.moveTo(p[0], p[1]);
+  c.lineTo(p[n - 3], p[n - 2]);
+  for (let i = 0; i < ahead.length; i += 2) c.lineTo(ahead[i], ahead[i + 1]);
+  c.stroke();
+}
+function whole(c, s) {
+  pieces(c, s, 1, count(s));
+  tail(c, s);
+}
+function pen(c) {
+  c.lineCap = "round";
+  c.lineJoin = "round";
+  c.strokeStyle = c.fillStyle = "#111";
+}
+function touches(s, ax, ay, bx, by, r) {
+  const b = s.box;
+  if (Math.max(ax, bx) + r < b[0] || Math.min(ax, bx) - r > b[2] || Math.max(ay, by) + r < b[1] || Math.min(ay, by) - r > b[3]) return false;
+  const p = s.p, near = r + s.w / 2;
+  if (p.length === 3) return far(p[0], p[1], ax, ay, bx, by) <= near;
+  for (let i = 3; i < p.length; i += 3) {
+    const x = p[i - 3], y = p[i - 2], u = p[i], v = p[i + 1];
+    if (cross(x, y, u, v, ax, ay, bx, by) || Math.min(far(x, y, ax, ay, bx, by), far(u, v, ax, ay, bx, by), far(ax, ay, x, y, u, v), far(bx, by, x, y, u, v)) <= near) return true;
+  }
+  return false;
+}
+function far(x, y, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l)) : 0;
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+}
+function cross(a, b, c, d, e, f, g, h) {
+  const side = (x, y, u, v, s, t) => (u - x) * (t - y) - (v - y) * (s - x);
+  return side(a, b, c, d, e, f) * side(a, b, c, d, g, h) < 0 && side(e, f, g, h, a, b) * side(e, f, g, h, c, d) < 0;
+}
+var write = (pages) => `{"base-pen":1,"pages":[${pages.map((g) => `
+[${g.strokes.map((s) => s.text ?? (s.text = `{"w":${s.w},"p":[${s.p.join()}]}`)).join(",\n")}]`).join(",")}
+]}
+`;
+function read(text) {
+  if (!text.trim()) return [{ strokes: [] }];
+  const d = JSON.parse(text);
+  if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
+  const pages = d.pages.map((g) => ({ strokes: g.map((x) => {
+    if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n) => typeof n !== "number")) throw new Error("a stroke is damaged");
+    const s = fresh(x.w);
+    s.p = x.p;
+    const b = s.box;
+    for (let i = 0; i < s.p.length; i += 3) {
+      b[0] = Math.min(b[0], s.p[i] - s.w);
+      b[1] = Math.min(b[1], s.p[i + 1] - s.w);
+      b[2] = Math.max(b[2], s.p[i] + s.w);
+      b[3] = Math.max(b[3], s.p[i + 1] + s.w);
+    }
+    return s;
+  }) }));
+  return pages.length ? pages : [{ strokes: [] }];
+}
+
+// src/view.ts
+var VIEW = "base-pen-test";
+var MOST = 9e6;
+var ERASER = 9;
+var PenView = class extends import_obsidian.TextFileView {
+  constructor() {
+    super(...arguments);
+    this.pages = [{ strokes: [] }];
+    this.broken = null;
+    this.x = 0;
+    this.y = 0;
+    this.z = 1;
+    this.dpr = 1;
+    this.vw = 0;
+    this.vh = 0;
+    this.left = 0;
+    this.top = 0;
+    this.placed = false;
+    this.cache = /* @__PURE__ */ new Map();
+    this.tool = "pen";
+    this.width = 3;
+    this.finger = false;
+    this.done = [];
+    this.undone = [];
+    // what the pen does now
+    this.id = null;
+    this.on = 0;
+    this.now = null;
+    this.drawn = 0;
+    this.rubbing = null;
+    this.last = [0, 0];
+    this.dirty = null;
+    // fingers
+    this.hands = /* @__PURE__ */ new Map();
+    this.from = null;
+    this.moved = 0;
+    this.vx = 0;
+    this.vy = 0;
+    this.vt = 0;
+    this.glide = 0;
+    this.lastPen = 0;
+    this.frame = 0;
+    this.settle = 0;
+    this.lag = [];
+    this.cost = [];
+    this.rate = [];
+    this.slow = 0;
+    this.frames = 0;
+    this.palms = 0;
+    this.cut = 0;
+    this.seen = 0;
+    this.kind = "";
+    this.buttons = {};
+    this.start = 0;
+    this.beat = 0;
+  }
+  getViewType() {
+    return VIEW;
+  }
+  getIcon() {
+    return "pen-line";
+  }
+  // ---- file ----
+  getViewData() {
+    return this.broken ?? write(this.pages);
+  }
+  setViewData(data, clear) {
+    this.end(false);
+    try {
+      this.pages = read(data);
+      this.broken = null;
+    } catch (e) {
+      this.broken = data;
+      this.pages = [{ strokes: [] }];
+      new import_obsidian.Notice(`This page could not be read (${e.message}). It is left as it is.`, 0);
+    }
+    this.done = [];
+    this.undone = [];
+    this.cache.clear();
+    if (clear) this.placed = false;
+    this.measure();
+    this.state();
+  }
+  clear() {
+    this.pages = [{ strokes: [] }];
+    this.broken = null;
+    this.done = [];
+    this.undone = [];
+    this.cache.clear();
+  }
+  changed() {
+    if (this.broken === null) this.requestSave();
+    this.state();
+  }
+  // ---- looks ----
+  async onOpen() {
+    const el = this.contentEl;
+    el.empty();
+    el.addClass("bp");
+    el.closest(".workspace-leaf-content")?.addClass("bp-leaf");
+    const bar = el.createDiv({ cls: "bp-bar", attr: { role: "toolbar", "aria-label": "Tools" } });
+    const add = (key, icon, name, go) => {
+      const b = bar.createEl("button", { attr: { "aria-label": name } });
+      (0, import_obsidian.setIcon)(b, icon);
+      b.onclick = go;
+      return this.buttons[key] = b;
+    };
+    add("pen", "pen-line", "Pen", () => {
+      this.tool = "pen";
+      this.state();
+    });
+    for (const w of [2, 3, 5]) {
+      const b = add("w" + w, "circle", ["Thin", "Medium", "Thick"][[2, 3, 5].indexOf(w)], () => {
+        this.width = w;
+        this.tool = "pen";
+        this.state();
+      });
+      b.empty();
+      b.createSpan({ cls: "bp-dot" }).setCssStyles({ width: w * 2 + "px", height: w * 2 + "px" });
+    }
+    add("eraser", "eraser", "Eraser", () => {
+      this.tool = "eraser";
+      this.state();
+    });
+    add("undo", "undo-2", "Undo", () => this.back());
+    add("redo", "redo-2", "Redo", () => this.again());
+    add("finger", "pointer", "Finger draws", () => {
+      this.finger = !this.finger;
+      this.state();
+    });
+    add("fit", "maximize", "Fit the page", () => {
+      this.placed = false;
+      this.measure();
+    });
+    add("fill", "waves", "Add 3000 strokes, to test a full page", () => this.fill());
+    add("numbers", "activity", "Numbers", () => {
+      this.panel.toggle(!this.panel.isShown());
+      this.count();
+      this.state();
+    });
+    this.box = el.createDiv({ cls: "bp-paper" });
+    this.base = this.box.createEl("canvas");
+    this.live = this.box.createEl("canvas");
+    this.b = this.base.getContext("2d", { alpha: false });
+    this.l = this.live.getContext("2d");
+    this.panel = el.createDiv({ cls: "bp-panel" });
+    this.panel.hide();
+    const on = (t, f) => this.registerDomEvent(this.live, t, f, { passive: false });
+    on("pointerdown", (e) => this.down(e));
+    on("pointermove", (e) => this.move(e));
+    on("pointerup", (e) => this.up(e, false));
+    on("pointercancel", (e) => this.up(e, true));
+    on("lostpointercapture", (e) => this.up(e, false));
+    on("pointerleave", (e) => {
+      if (this.id === null && e.pointerType !== "touch") this.wipe();
+    });
+    for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"]) on(t, (e) => {
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+    });
+    for (const t of ["contextmenu", "selectstart", "dragstart"]) on(t, (e) => e.preventDefault());
+    on("wheel", (e) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) this.zoom(Math.exp(-e.deltaY / 200), e.clientX - this.left, e.clientY - this.top);
+      else {
+        this.x -= e.deltaX;
+        this.y -= e.deltaY;
+      }
+      this.look();
+    });
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (document.hidden) {
+        this.end(false);
+        if (this.broken === null && this.file) void this.save();
+      }
+    });
+    this.scope?.register(["Mod"], "z", () => {
+      this.back();
+      return false;
+    });
+    this.scope?.register(["Mod", "Shift"], "z", () => {
+      this.again();
+      return false;
+    });
+    const o = new ResizeObserver(() => this.measure());
+    o.observe(this.box);
+    this.register(() => o.disconnect());
+    this.measure();
+    this.state();
+  }
+  async onClose() {
+    this.end(false);
+    window.cancelAnimationFrame(this.frame);
+    window.cancelAnimationFrame(this.glide);
+    window.clearTimeout(this.settle);
+    this.cache.clear();
+  }
+  onResize() {
+    this.measure();
+  }
+  state() {
+    const b = this.buttons;
+    if (!b.pen) return;
+    const mark = (k, on) => {
+      b[k].toggleClass("is-on", on);
+      b[k].setAttribute("aria-pressed", String(on));
+    };
+    mark("pen", this.tool === "pen");
+    mark("eraser", this.tool === "eraser");
+    for (const w of [2, 3, 5]) mark("w" + w, this.tool === "pen" && this.width === w);
+    mark("finger", this.finger);
+    mark("numbers", this.panel.isShown());
+    b.undo.disabled = !this.done.length;
+    b.redo.disabled = !this.undone.length;
+  }
+  // ---- what is where ----
+  measure() {
+    if (!this.box) return;
+    const r = this.box.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    this.left = r.left;
+    this.top = r.top;
+    const d = Math.min(window.devicePixelRatio || 1, 3), w = Math.round(r.width * d), h = Math.round(r.height * d);
+    if (this.base.width !== w || this.base.height !== h || d !== this.dpr) {
+      for (const c of [this.base, this.live]) {
+        c.width = w;
+        c.height = h;
+      }
+      this.dpr = d;
+    }
+    this.vw = r.width;
+    this.vh = r.height;
+    if (!this.placed) {
+      this.placed = true;
+      this.z = Math.min(1.6, (this.vw - 24) / W);
+      this.x = (this.vw - W * this.z) / 2;
+      this.y = 12;
+    }
+    this.look();
+  }
+  keep() {
+    const w = W * this.z, h = (this.pages.length * (H + GAP) - GAP) * this.z, m = 12;
+    this.x = w + 2 * m <= this.vw ? (this.vw - w) / 2 : Math.min(m, Math.max(this.vw - w - m, this.x));
+    this.y = h + 2 * m <= this.vh ? m : Math.min(m, Math.max(this.vh - h - m, this.y));
+  }
+  zoom(by, cx, cy) {
+    const z = Math.min(8, Math.max(0.25, this.z * by)), k = z / this.z;
+    this.x = cx - (cx - this.x) * k;
+    this.y = cy - (cy - this.y) * k;
+    this.z = z;
+  }
+  topOf(n) {
+    return n * (H + GAP);
+  }
+  pageAt(wy) {
+    return Math.max(0, Math.min(this.pages.length - 1, Math.floor((wy + GAP / 2) / (H + GAP))));
+  }
+  /** Moved or zoomed: pictures at once, sharp lines when it is quiet. */
+  look() {
+    this.keep();
+    if (!this.frame) this.frame = window.requestAnimationFrame(() => {
+      this.frame = 0;
+      this.paint(false);
+    });
+    window.clearTimeout(this.settle);
+    this.settle = window.setTimeout(() => {
+      if (this.id === null && !this.hands.size && !this.glide) this.paint(true);
+      else this.look();
+    }, 140);
+  }
+  want() {
+    return Math.min(this.z * this.dpr, Math.sqrt(MOST / (W * H)));
+  }
+  picture(n, sharp) {
+    let c = this.cache.get(n);
+    const scale = this.want();
+    if (c && (!sharp || Math.abs(c.scale - scale) < 1e-3)) return c;
+    const cv = c?.cv ?? createEl("canvas");
+    cv.width = Math.round(W * scale);
+    cv.height = Math.round(H * scale);
+    c = { cv, scale };
+    this.cache.set(n, c);
+    this.redo(n, [0, 0, W, H]);
+    return c;
+  }
+  /** Draws one part of a page's picture again. */
+  redo(n, r) {
+    const c = this.cache.get(n);
+    if (!c) return;
+    const g = c.cv.getContext("2d", { alpha: false }), k = c.scale;
+    const x = Math.floor(r[0] * k) - 1, y = Math.floor(r[1] * k) - 1, w = Math.ceil(r[2] * k) + 1 - x, h = Math.ceil(r[3] * k) + 1 - y;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.beginPath();
+    g.rect(x, y, w, h);
+    g.clip();
+    g.fillStyle = "#fff";
+    g.fillRect(x, y, w, h);
+    g.setTransform(k, 0, 0, k, 0, 0);
+    pen(g);
+    for (const s of this.pages[n].strokes) if (s.box[0] <= r[2] + 2 && s.box[2] >= r[0] - 2 && s.box[1] <= r[3] + 2 && s.box[3] >= r[1] - 2) whole(g, s);
+    g.restore();
+  }
+  paint(sharp) {
+    if (!this.vw || !this.b) return;
+    const c = this.b, d = this.dpr, z = this.z;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = this.around;
+    c.fillRect(0, 0, this.base.width, this.base.height);
+    const a = this.pageAt(-this.y / z), e = this.pageAt((this.vh - this.y) / z), lines = sharp && z * d > this.want() + 1e-3;
+    for (const n of [...this.cache.keys()]) if (n < a - 1 || n > e + 1 || !this.pages[n]) {
+      const x = this.cache.get(n);
+      x.cv.width = x.cv.height = 0;
+      this.cache.delete(n);
+    }
+    for (let n = a; n <= e; n++) {
+      const px = this.x * d, py = (this.y + this.topOf(n) * z) * d;
+      if (lines) {
+        c.save();
+        this.aim(c, n);
+        c.beginPath();
+        c.rect(0, 0, W, H);
+        c.clip();
+        c.fillStyle = "#fff";
+        c.fillRect(0, 0, W, H);
+        pen(c);
+        const l = -this.x / z, t = -this.y / z - this.topOf(n), r = l + this.vw / z, b = t + this.vh / z;
+        for (const s of this.pages[n].strokes) if (s.box[0] <= r && s.box[2] >= l && s.box[1] <= b && s.box[3] >= t) whole(c, s);
+        c.restore();
+      } else {
+        const p = this.picture(n, sharp);
+        c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(H * z * d));
+      }
+    }
+    if (this.now) {
+      c.save();
+      this.aim(c, this.on);
+      c.beginPath();
+      c.rect(0, 0, W, H);
+      c.clip();
+      pen(c);
+      pieces(c, this.now, 1, count(this.now));
+      c.restore();
+    }
+  }
+  get around() {
+    return document.body.hasClass("theme-dark") ? "#2a2a2a" : "#e9e9e9";
+  }
+  aim(c, n) {
+    const k = this.z * this.dpr;
+    c.setTransform(k, 0, 0, k, this.x * this.dpr, (this.y + this.topOf(n) * this.z) * this.dpr);
+  }
+  // ---- the layer above: only the tip of the line, so it is quick to clear ----
+  wipe() {
+    const r = this.dirty;
+    if (!r) return;
+    this.l.setTransform(1, 0, 0, 1, 0, 0);
+    this.l.clearRect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+    this.dirty = null;
+  }
+  spot(xs, ys, by) {
+    const w = this.live.width, h = this.live.height;
+    this.dirty = [Math.max(0, Math.floor(Math.min(...xs) - by)), Math.max(0, Math.floor(Math.min(...ys) - by)), Math.min(w, Math.ceil(Math.max(...xs) + by)), Math.min(h, Math.ceil(Math.max(...ys) + by))];
+  }
+  ring(cx, cy, r, full) {
+    this.wipe();
+    const d = this.dpr, c = this.l;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.beginPath();
+    c.arc(cx * d, cy * d, r * d, 0, 7);
+    if (full) {
+      c.fillStyle = "#111";
+      c.fill();
+    } else {
+      c.strokeStyle = "#777";
+      c.lineWidth = d;
+      c.stroke();
+    }
+    this.spot([cx * d], [cy * d], r * d + 3 * d);
+  }
+  tip(ahead) {
+    const s = this.now, k = this.z * this.dpr, n = s.p.length;
+    this.wipe();
+    if (!n) return;
+    const c = this.l;
+    c.save();
+    this.aim(c, this.on);
+    c.beginPath();
+    c.rect(0, 0, W, H);
+    c.clip();
+    pen(c);
+    tail(c, s, ahead);
+    c.restore();
+    const xs = [s.p[n - 3]], ys = [s.p[n - 2]];
+    if (n > 3) {
+      xs.push(s.p[n - 6]);
+      ys.push(s.p[n - 5]);
+    }
+    for (let i = 0; i < ahead.length; i += 2) {
+      xs.push(ahead[i]);
+      ys.push(ahead[i + 1]);
+    }
+    const oy = (this.y + this.topOf(this.on) * this.z) * this.dpr;
+    this.spot(xs.map((x) => x * k + this.x * this.dpr), ys.map((y) => y * k + oy), s.w * k + 4);
+  }
+  // ---- hands ----
+  at(e) {
+    return [(e.clientX - this.left - this.x) / this.z, (e.clientY - this.top - this.y) / this.z - this.topOf(this.on)];
+  }
+  draws(e) {
+    return e.pointerType === "pen" || e.pointerType === "mouse" && e.button === 0 || e.pointerType === "touch" && this.finger;
+  }
+  down(e) {
+    e.preventDefault();
+    const r = this.box.getBoundingClientRect();
+    this.left = r.left;
+    this.top = r.top;
+    const t = performance.now();
+    if (!this.draws(e)) {
+      if (e.pointerType !== "touch") return;
+      if (this.id !== null || t - this.lastPen < 400 || e.width > 70 || e.height > 70) {
+        this.palms++;
+        return;
+      }
+      window.cancelAnimationFrame(this.glide);
+      this.glide = 0;
+      this.hands.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.hands.size === 1) {
+        this.from = { x: this.x, y: this.y, z: this.z, t };
+        this.moved = 0;
+      }
+      this.vx = this.vy = 0;
+      this.vt = t;
+      this.hold(e);
+      return;
+    }
+    if (this.broken !== null) {
+      new import_obsidian.Notice("This page could not be read, so nothing is written on it.");
+      return;
+    }
+    if (this.id !== null) {
+      if (e.pointerType === "touch") return;
+      this.end(true);
+    }
+    if (this.hands.size) {
+      if (this.from && t - this.from.t < 500) {
+        this.x = this.from.x;
+        this.y = this.from.y;
+        this.z = this.from.z;
+      }
+      this.palms += this.hands.size;
+      this.hands.clear();
+      this.paint(false);
+    }
+    window.cancelAnimationFrame(this.glide);
+    this.glide = 0;
+    if (e.pointerType === "pen") this.lastPen = t;
+    this.on = this.pageAt((e.clientY - this.top - this.y) / this.z);
+    this.id = e.pointerId;
+    this.kind = e.pointerType;
+    this.seen = 0;
+    this.hold(e);
+    const [x, y] = this.at(e);
+    this.last = [x, y];
+    if (this.tool === "eraser" || e.button === 5 || (e.buttons & 32) !== 0) {
+      this.rubbing = { page: this.on, del: [], add: [] };
+      this.rub(x, y);
+      this.ring(e.clientX - this.left, e.clientY - this.top, ERASER * this.z, false);
+      return;
+    }
+    this.now = fresh(this.width);
+    this.drawn = 1;
+    put(this.now, x, y, this.press(e), 0);
+    this.tip([]);
+    this.time(e, t, 1);
+    this.start = t;
+    this.beat = t;
+    this.watch();
+  }
+  /** Looks for frames that came late while writing. */
+  watch() {
+    window.requestAnimationFrame((t) => {
+      if (!this.now) return;
+      if (this.frames++ && t - this.beat > 25) this.slow++;
+      this.beat = t;
+      this.watch();
+    });
+  }
+  hold(e) {
+    try {
+      this.live.setPointerCapture(e.pointerId);
+    } catch {
+    }
+  }
+  press(e) {
+    return e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5;
+  }
+  move(e) {
+    if (e.pointerId !== this.id) {
+      if (this.hands.has(e.pointerId)) {
+        e.preventDefault();
+        this.drag(e);
+      } else if (this.id === null && e.pointerType !== "touch") {
+        if (e.pointerType === "pen") this.lastPen = performance.now();
+        if (!this.hands.size) this.ring(e.clientX - this.left, e.clientY - this.top, this.tool === "eraser" ? ERASER * this.z : 2.5, this.tool === "pen");
+      }
+      return;
+    }
+    e.preventDefault();
+    const t = performance.now();
+    if (e.pointerType === "pen") this.lastPen = t;
+    const all = e.getCoalescedEvents?.() ?? [], list = all.length ? all : [e];
+    this.seen += list.length;
+    if (this.rubbing) {
+      for (const q of list) {
+        const [x, y] = this.at(q);
+        this.rub(x, y);
+      }
+      this.ring(e.clientX - this.left, e.clientY - this.top, ERASER * this.z, false);
+      return;
+    }
+    const s = this.now;
+    if (!s) return;
+    let more = false;
+    for (const q of list) {
+      const [x, y] = this.at(q);
+      more = put(s, x, y, this.press(q), 0.35 / this.z) || more;
+    }
+    if (more) {
+      const c = this.b;
+      c.save();
+      this.aim(c, this.on);
+      c.beginPath();
+      c.rect(0, 0, W, H);
+      c.clip();
+      pen(c);
+      pieces(c, s, this.drawn, count(s));
+      c.restore();
+      this.drawn = count(s);
+    }
+    const ahead = [];
+    if (e.pointerType === "pen") for (const q of (e.getPredictedEvents?.() ?? []).slice(0, 2)) ahead.push(...this.at(q));
+    this.tip(ahead);
+    this.time(e, t, list.length);
+  }
+  time(e, t, _n) {
+    const end = performance.now(), l = end - e.timeStamp;
+    this.cost.push(end - t);
+    if (l >= 0 && l < 1e3) this.lag.push(l);
+    if (this.cost.length > 4e3) {
+      this.cost.splice(0, 2e3);
+      this.lag.splice(0, 2e3);
+    }
+  }
+  up(e, cancelled) {
+    if (e.pointerId === this.id) {
+      if (cancelled) this.cut++;
+      if (e.pointerType === "pen") this.lastPen = performance.now();
+      this.end(true);
+      return;
+    }
+    if (!this.hands.delete(e.pointerId)) return;
+    if (!this.hands.size && !cancelled && this.moved > 8 && performance.now() - this.vt < 60 && Math.hypot(this.vx, this.vy) > 0.15) this.slide();
+    this.look();
+  }
+  /** The stroke counts from here on. A stroke that iPadOS breaks off is kept too: what you wrote is never thrown away. */
+  end(user) {
+    const s = this.now, r = this.rubbing, n = this.on;
+    this.id = null;
+    this.now = null;
+    this.rubbing = null;
+    if (this.l) this.wipe();
+    if (r?.del.length) {
+      this.did(r);
+      return;
+    }
+    if (!s?.p.length) return;
+    this.pages[n].strokes.push(s);
+    const c = this.b;
+    c.save();
+    this.aim(c, n);
+    c.beginPath();
+    c.rect(0, 0, W, H);
+    c.clip();
+    pen(c);
+    tail(c, s);
+    c.restore();
+    const p = this.cache.get(n);
+    if (p) {
+      const g = p.cv.getContext("2d", { alpha: false });
+      g.setTransform(p.scale, 0, 0, p.scale, 0, 0);
+      pen(g);
+      whole(g, s);
+    }
+    const ms = performance.now() - this.start;
+    if (user && ms > 150) this.rate.push(this.seen / ms * 1e3);
+    if (n === this.pages.length - 1) {
+      this.pages.push({ strokes: [] });
+      this.look();
+    }
+    this.did({ page: n, del: [], add: [s] });
+  }
+  did(s) {
+    this.done.push(s);
+    if (this.done.length > 300) this.done.shift();
+    this.undone = [];
+    this.changed();
+    this.count();
+  }
+  drag(e) {
+    const h = this.hands.get(e.pointerId), dx = e.clientX - h.x, dy = e.clientY - h.y, t = performance.now(), two = [...this.hands.values()];
+    if (two.length >= 2) {
+      const o = two.find((x) => x !== h), was = Math.hypot(h.x - o.x, h.y - o.y), now = Math.hypot(e.clientX - o.x, e.clientY - o.y);
+      if (was > 10) this.zoom(now / was, (e.clientX + o.x) / 2 - this.left, (e.clientY + o.y) / 2 - this.top);
+      this.x += dx / 2;
+      this.y += dy / 2;
+      this.moved = 0;
+    } else {
+      this.moved += Math.hypot(dx, dy);
+      if (this.moved < 5) {
+        h.x = e.clientX;
+        h.y = e.clientY;
+        return;
+      }
+      this.x += dx;
+      this.y += dy;
+      const dt = Math.max(1, t - this.vt);
+      this.vx += (dx / dt - this.vx) * 0.4;
+      this.vy += (dy / dt - this.vy) * 0.4;
+    }
+    this.vt = t;
+    h.x = e.clientX;
+    h.y = e.clientY;
+    this.look();
+  }
+  slide() {
+    let t = performance.now();
+    const go = () => {
+      const n = performance.now(), dt = Math.min(40, n - t);
+      t = n;
+      const ox = this.x, oy = this.y;
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      const f = Math.exp(-dt / 325);
+      this.vx *= f;
+      this.vy *= f;
+      this.look();
+      this.glide = Math.hypot(this.vx, this.vy) > 0.02 && (this.x !== ox || this.y !== oy) ? window.requestAnimationFrame(go) : 0;
+    };
+    this.glide = window.requestAnimationFrame(go);
+  }
+  // ---- eraser, undo ----
+  rub(x, y) {
+    const r = this.rubbing, list = this.pages[r.page].strokes, [a, b] = this.last;
+    this.last = [x, y];
+    let box = null;
+    for (let i = list.length - 1; i >= 0; i--) if (touches(list[i], a, b, x, y, ERASER)) {
+      const s = list[i];
+      r.del.push([i, s]);
+      list.splice(i, 1);
+      box = box ? [Math.min(box[0], s.box[0]), Math.min(box[1], s.box[1]), Math.max(box[2], s.box[2]), Math.max(box[3], s.box[3])] : [...s.box];
+    }
+    if (box) this.fresh(r.page, box);
+  }
+  fresh(n, box) {
+    this.redo(n, box);
+    this.paint(true);
+  }
+  turn(s, back) {
+    const list = this.pages[s.page].strokes, all = [...s.add, ...s.del.map((d) => d[1])], out = new Set(back ? s.add : s.del.map((d) => d[1]));
+    if (out.size) this.pages[s.page].strokes = list.filter((x) => !out.has(x));
+    if (back) for (let i = s.del.length - 1; i >= 0; i--) this.pages[s.page].strokes.splice(s.del[i][0], 0, s.del[i][1]);
+    else this.pages[s.page].strokes.push(...s.add);
+    let b = [1e9, 1e9, -1e9, -1e9];
+    for (const x of all) b = [Math.min(b[0], x.box[0]), Math.min(b[1], x.box[1]), Math.max(b[2], x.box[2]), Math.max(b[3], x.box[3])];
+    this.fresh(s.page, b);
+    this.changed();
+  }
+  back() {
+    this.end(false);
+    const s = this.done.pop();
+    if (!s) return;
+    this.undone.push(s);
+    this.turn(s, true);
+  }
+  again() {
+    this.end(false);
+    const s = this.undone.pop();
+    if (!s) return;
+    this.done.push(s);
+    this.turn(s, false);
+  }
+  // ---- numbers ----
+  fill() {
+    if (this.broken !== null) return;
+    const n = this.pageAt((this.vh / 2 - this.y) / this.z), add = [];
+    for (let i = 0; i < 3e3; i++) {
+      const s = fresh(2), x = 50 + i % 60 * 15, y = 60 + Math.floor(i / 60) * 26, q = i * 1.7;
+      for (let k = 0; k < 24; k++) put(s, x + k * 0.5 + Math.sin(k * 0.9 + q) * 3, y + Math.cos(k * 0.7 + q) * 7, 0.4 + 0.3 * Math.sin(k / 4), 0);
+      add.push(s);
+    }
+    this.pages[n].strokes.push(...add);
+    if (n === this.pages.length - 1) this.pages.push({ strokes: [] });
+    this.redo(n, [0, 0, W, H]);
+    this.paint(true);
+    this.did({ page: n, del: [], add });
+    new import_obsidian.Notice("3000 strokes added. Now write on this page: does it still feel the same? Undo takes them away.", 8e3);
+  }
+  report() {
+    const q = (l, p) => l.length ? [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))].toFixed(1) : "-", has = (k) => k in PointerEvent.prototype ? "yes" : "no";
+    return [
+      `Base Pen test ${this.app && this.app.plugins?.manifests?.[VIEW]?.version}`,
+      `Drawn with: ${this.kind || "-"}`,
+      `Points in a second: ${q(this.rate, 0.5)}`,
+      `Pen to screen, usual: ${q(this.lag, 0.5)} ms`,
+      `Pen to screen, slowest 5%: ${q(this.lag, 0.95)} ms`,
+      `Drawing, slowest 5%: ${q(this.cost, 0.95)} ms`,
+      `Late frames: ${this.slow} of ${this.frames}`,
+      `Hand touches ignored: ${this.palms}`,
+      `Strokes broken off: ${this.cut}`,
+      `Strokes on all pages: ${this.pages.reduce((n, g) => n + g.strokes.length, 0)}`,
+      `In between points: ${has("getCoalescedEvents")}, expected points: ${has("getPredictedEvents")}`,
+      `Screen: ${Math.round(this.vw)} x ${Math.round(this.vh)}, ${this.dpr}x${import_obsidian.Platform.isMobile ? ", mobile" : ""}`
+    ];
+  }
+  count() {
+    if (!this.panel?.isShown()) return;
+    const el = this.panel, t = this.report();
+    el.empty();
+    for (const x of t) el.createDiv({ text: x });
+    const f = el.createDiv({ cls: "bp-foot" });
+    f.createEl("button", { text: "Copy" }).onclick = () => void navigator.clipboard.writeText(t.join("\n")).then(() => new import_obsidian.Notice("Copied."), () => new import_obsidian.Notice("Copying is not allowed here."));
+    f.createEl("button", { text: "Start again" }).onclick = () => {
+      this.lag = [];
+      this.cost = [];
+      this.rate = [];
+      this.slow = this.frames = this.palms = this.cut = 0;
+      this.count();
+    };
+  }
+};
+
+// src/main.ts
+var PATH = "Pen test.basepen";
+var BasePen = class extends import_obsidian2.Plugin {
+  async onload() {
+    this.registerView(VIEW, (leaf) => new PenView(leaf));
+    this.registerExtensions(["basepen"], VIEW);
+    const go = () => void this.openPage().catch((e) => new import_obsidian2.Notice("The pen test could not be opened: " + e.message, 8e3));
+    this.addRibbonIcon("pen-line", "Pen test", go);
+    this.addCommand({ id: "open", name: "Open the pen test", callback: go });
+  }
+  async openPage() {
+    const v = this.app.vault, f = v.getFileByPath(PATH) ?? await v.create(PATH, ""), had = this.app.workspace.getLeavesOfType(VIEW)[0], leaf = had ?? this.app.workspace.getLeaf("tab");
+    if (!had) await leaf.openFile(f);
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
+  }
+};
