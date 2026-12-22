@@ -1,3 +1,4 @@
+import { RecordingsSheet } from "./recordings";
 import type { CalEvent } from "./cal";
 import { openRelated } from "./connect";
 import { readTo } from "./column";
@@ -314,6 +315,8 @@ export class DeskView extends ItemView {
       add("Make it a task", "circle-check", () => this.run(async () => { const t = await this.plain(f); await s.task(t.split("\n")[0].slice(0, 120) || this.name(f), null, s.projectOf(f), { from: f }); new Notice("Added to Tasks. The thought is still here."); }));
       add("Make it a note", "file-text", () => this.run(async () => { await this.app.fileManager.processFrontMatter(f, (fm) => { delete fm.type; fm.filed = true; }); new Notice("It's a note now."); }));
     }
+    if (kind === "audio") { const at = s.recorded().get(f.path); if (at) add("Open where it was recorded", "arrow-up-right", () => at.page ? void this.app.workspace.openLinkText(`${at.file.path}#page=${at.page}`, "", false) : void this.plugin.open(at.file)); }
+    else if (["pdf", "notebook", "note", "meeting"].includes(kind ?? "")) { const n = [...s.recorded().values()].filter((x) => x.file === (s.bookOf(f) ?? f)).length; if (n) add(`Recordings (${n})`, "mic", () => new RecordingsSheet(this.plugin, f).open()); }
     if (kind !== "audio") add("Ask AI about it", "message-circle", () => void this.plugin.openChat().then((c) => c.add(f)));
     add("Copy link", "link", () => void navigator.clipboard.writeText(s.link(f)).then(() => new Notice("Link copied.")));
     if (["pdf", "note", "meeting", "thought", "project"].includes(kind ?? "")) add("Compare with another", "columns-2", () => new CompareSheet(this.plugin, f).open());
@@ -446,7 +449,7 @@ export class DeskView extends ItemView {
     })).open();
   }
   askNote(project: TFile | null) {
-    new Ask(this.app, "New note", "Title", "Create", (name) => this.run(async () => this.plugin.openFile(await this.store.note(name, project), true))).open();
+    new Ask(this.app, "New note", "Title", "Create", (name) => this.run(async () => { const f = await this.store.note(name, project); await this.plugin.openFile(f, true); void this.plugin.dropBlank(f); })).open();
   }
   memo() {
     this.go("inbox");
@@ -477,13 +480,12 @@ export class DeskView extends ItemView {
     });
   }
   askMeeting(project: TFile | null, day = today(), after: TFile | null = null) {
-    const recent = after ? [] : this.store.all("meeting").sort((a, b) => b.stat.mtime - a.stat.mtime).filter((m) => moment().diff(moment(this.store.daysOf(m).pop()), "days") < 15 && (!project || this.store.projectOf(m)?.path === project.path)).slice(0, 3).map((m) => ({ name: this.name(m), day: moment(this.store.daysOf(m).pop()).format("ddd D MMM"), go: () => { this.go("meetings", m.path); this.goOn(m); } }));
-    new MeetingAsk(this.app, day, recent, (name, on, time, record) => this.run(async () => {
+    const recent = after ? [] : this.store.all("meeting").sort((a, b) => b.stat.mtime - a.stat.mtime).filter((m) => moment().diff(moment(this.store.daysOf(m).pop()), "days") < 15 && (!project || this.store.projectOf(m)?.path === project.path)).slice(0, 3).map((m) => ({ name: this.name(m), day: moment(this.store.daysOf(m).pop()).format("ddd D MMM"), go: () => this.go("meetings", m.path) }));
+    new MeetingAsk(this.app, day, recent, (name, on, time) => this.run(async () => {
       const f = await this.store.meeting(name, project, on, after);
       if (time) await this.app.fileManager.processFrontMatter(f, (fm) => { fm.time = time; });
       await this.cached(f);
-      this.go("meetings", f.path);
-      if (record) await this.plugin.recorder.start(f);
+      this.go("meetings", f.path); void this.plugin.dropBlank(f);
     })).open();
   }
   importFiles(project: TFile | null) {
@@ -801,7 +803,7 @@ export class DeskView extends ItemView {
     const m = new Modal(this.app); m.modalEl.addClass("bd-modal"); m.titleEl.setText(e.name); const el = m.contentEl;
     el.createDiv({ text: moment(e.day).format("dddd, D MMMM YYYY") + (e.time ? `, ${e.time}${e.end ? " to " + e.end : ""}` : ", all day") }); if (e.place) el.createDiv({ text: e.place }); el.createDiv({ cls: "bd-under", text: "From " + e.from });
     const r = el.createDiv({ cls: "bd-chips" }), have = this.store.all("meeting").find((f) => this.name(f) === e.name && this.store.daysOf(f).includes(e.day));
-    this.button(r, have ? "Open the meeting page" : "Take meeting notes", "audio-lines", () => { m.close(); if (have) { this.go("meetings", have.path); return; } this.run(async () => { const f = await this.store.meeting(e.name, null, e.day); if (e.time) await this.app.fileManager.processFrontMatter(f, (x) => { x.time = e.time; }); this.go("meetings", f.path); }); });
+    this.button(r, have ? "Open the meeting page" : "Take meeting notes", "audio-lines", () => { m.close(); if (have) { this.go("meetings", have.path); return; } this.run(async () => { const f = await this.store.meeting(e.name, null, e.day); if (e.time) await this.app.fileManager.processFrontMatter(f, (x) => { x.time = e.time; }); this.go("meetings", f.path); void this.plugin.dropBlank(f); }); });
     if (e.url) this.button(r, "Open in Google", "globe", () => { m.close(); this.plugin.web(e.url!); }); m.open();
   }
   private addEvent(day: string) {
@@ -830,7 +832,7 @@ export class DeskView extends ItemView {
     this.iconButton(mid, "chevron-right", "Next month", () => this.stepMonth(1));
     mid.createSpan({ text: this.month.format("YYYY") });
     const right = h.createDiv({ cls: "bd-cells" });
-    this.iconButton(right, "square-pen", "New note for selected date", () => this.run(async () => this.plugin.openFile(await this.store.dailyNote(this.day), true)));
+    this.iconButton(right, "square-pen", "New note for selected date", () => this.run(async () => { const f = await this.store.dailyNote(this.day); await this.plugin.openFile(f, true); void this.plugin.dropBlank(f); }));
     this.iconButton(right, "mic", "Record meeting", () => this.askMeeting(null, this.day)).addClass("is-wide-only");
     this.iconButton(right, "square-plus", this.dayTab === "Events" ? "Add timed task" : "Add task", () => {
       if (this.dayTab === "Events") { this.addEvent(this.day); return; }
@@ -980,7 +982,7 @@ export class DeskView extends ItemView {
       const by = new Map<string, Entry[]>();
       for (const e of log) if (e.k !== "task") by.set(e.p, [...(by.get(e.p) ?? []), e]);
       const rows = [...by].map(([p, es]) => ({ f: this.file(p), es })).filter((r) => r.f);
-      if (!limit) this.button(el.createDiv({ cls: "bd-bar" }), "Note for this day", "notebook-pen", () => this.run(async () => this.plugin.openFile(await this.store.dailyNote(this.day), true)));
+      if (!limit) this.button(el.createDiv({ cls: "bd-bar" }), "Note for this day", "notebook-pen", () => this.run(async () => { const f = await this.store.dailyNote(this.day); await this.plugin.openFile(f, true); void this.plugin.dropBlank(f); }));
       if (!limit) el.createEl("h3", { cls: "bd-activity", text: "Note Activity" });
       if (!rows.length) this.empty(el, "Nothing written or opened on this day.");
       for (const r of limit ? rows.slice(0, limit) : rows) this.row(el, r.f!, [...new Set(r.es.map((e) => SAID[e.act].split(" ")[0]))].reverse().join(" · "));
@@ -1415,7 +1417,8 @@ export class DeskView extends ItemView {
     if (this.picked) this.pickBar(el, list.map((x) => x.f));
     if (!list.length) this.empty(el, q ? "Nothing found." : page === "reading" ? "Import a PDF to read it and write on it." : "Nothing here yet.");
     const g = this.asList ? el : el.createDiv({ cls: "bd-shelf" });
-    for (const { f } of list.slice(0, 200)) { if (this.asList) { this.row(el, f, this.ago(f.stat.mtime)); continue; } const p = s.homeOf(f); this.cover(g, f, [this.ago(f.stat.mtime), p && this.name(p)].filter(Boolean).join(" · ")); }
+    const made = this.filter === "audio" ? s.recorded() : null, from = (f: TFile) => { const w = made?.get(f.path); return w ? this.name(w.file) + (w.page ? ", page " + w.page : "") : ""; };
+    for (const { f } of list.slice(0, 200)) { if (this.asList) { this.row(el, f, [this.ago(f.stat.mtime), from(f)].filter(Boolean).join(" · ")); continue; } const p = s.homeOf(f); this.cover(g, f, [this.ago(f.stat.mtime), from(f) || (p && this.name(p))].filter(Boolean).join(" · ")); }
     if (list.length > 200) this.empty(el, `Showing 200 of ${list.length}. Search to see the rest.`);
   }
 
@@ -1657,7 +1660,7 @@ export class DeskView extends ItemView {
       const parts = [...text.matchAll(/!\[\[([^\]|]+\.(?:m4a|webm|mp3|wav|ogg|aac))[^\]]*\]\]/gi)].map((m) => s.resolve(m[1], f.path)).filter((x): x is TFile => !!x);
       if (parts.length) this.recording(top, f, parts, text); else top.remove();
       const line = low.createDiv({ cls: "bd-meet-line" }); low.createDiv({ cls: "bd-live-place", attr: { "data-path": f.path } });
-      const rec = (top.querySelector<HTMLElement>(".bd-player-end") ?? line).createEl("button", { cls: "bd-meet-rec", attr: { "aria-label": parts.length ? "Record another part" : "Record" } }); if (parts.length) { setIcon(rec.createSpan(), "mic"); rec.createSpan({ text: "Continue recording" }); rec.addClass("is-more"); } else setIcon(rec, "circle-dot"); rec.onclick = () => this.goOn(f);
+      const rec = (top.querySelector<HTMLElement>(".bd-player-end") ?? line).createEl("button", { cls: "bd-meet-rec", attr: { "aria-label": parts.length ? "Record another part" : "Record" } }); if (parts.length) { setIcon(rec.createSpan(), "mic"); rec.createSpan({ text: "Continue recording" }); rec.addClass("is-more"); } else { setIcon(rec.createSpan(), "circle-dot"); rec.createSpan({ text: "Start recording" }); rec.addClasses(["is-more", "is-start"]); } rec.onclick = () => this.goOn(f);
       this.showLive();
       const name = line.createEl("input", { type: "text", cls: "bd-meet-name", attr: { "aria-label": "Name of the meeting" } }); name.value = this.name(f);
       name.onkeydown = (e) => { if (e.key === "Enter") name.blur(); };

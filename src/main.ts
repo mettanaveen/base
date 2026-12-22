@@ -4,7 +4,7 @@ import { Connect, openRelated } from "./connect";
 import { Calendars, CalSettings } from "./cal";
 import { openVocabulary } from "./study";
 import { drawIcons } from "./icons";
-import { ItemView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf, normalizePath, setIcon , MarkdownView, debounce } from "obsidian";
+import { moment, ItemView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf, normalizePath, setIcon , MarkdownView, debounce } from "obsidian";
 import { Store } from "./data";
 import { Recorder } from "./recorder";
 import { DeskView, VIEW } from "./view";
@@ -16,6 +16,7 @@ import { CHAT, ChatView, PickFile, PickText } from "./chat";
 import { Win } from "./window";
 import { BackupSheet, CompareSheet, StorageSheet, daily } from "./bring";
 import { UpdateSheet } from "./update";
+import { RecordingsSheet } from "./recordings";
 import { Column } from "./column";
 import { Translate } from "./translate";
 import { Web } from "./web";
@@ -152,7 +153,7 @@ export default class BaseDesk extends Plugin {
       void this.aiNote();
       // Moving and renaming must never wait for a question about links. Set once; it can be changed back in Obsidian.
       const vault = this.app.vault as any; if (!this.app.loadLocalStorage("base-desk-links")) { this.app.saveLocalStorage("base-desk-links", "1"); if (!vault.getConfig?.("alwaysUpdateLinks")) vault.setConfig?.("alwaysUpdateLinks", true); }
-      window.setTimeout(() => void this.tuckIn().then(() => this.pairOlder()).then(() => this.putAside()).catch((e) => console.error("Base Desk: writing on PDFs", e)), 4000);
+      window.setTimeout(() => void this.tuckIn().then(() => this.pairOlder()).then(() => this.putAside()).then(() => this.dropOld()).catch((e) => console.error("Base Desk: writing on PDFs", e)), 4000);
     });
     this.register(() => {
       document.body.removeClasses([...document.body.classList].filter((c) => c.startsWith("bd-")));
@@ -331,7 +332,7 @@ export default class BaseDesk extends Plugin {
       { id: "note", name: "Text note", icon: "file-text", group: "Make", run: desk((v) => v.askNote(null)) },
       { id: "memo", name: "Memo", icon: "feather", group: "Make", run: desk((v) => v.memo()) },
       { id: "ink", name: "Write by hand", icon: "pen-line", group: "Make", run: desk((v) => v.inkThought(null)) },
-      { id: "record", name: "Record", icon: "mic", group: "Make", run: desk((v) => v.askMeeting(null)) },
+      { id: "record", name: "Record", icon: "mic", group: "Make", run: desk((v) => v.askMeeting(null)) }, { id: "recordings", name: "Recordings", icon: "audio-lines", group: "Look things up", run: () => new RecordingsSheet(this).open() },
       { id: "import", name: "Import", icon: "download", group: "Make", run: desk((v) => v.importFiles(null)) },
       { id: "ai", name: "Ask AI", icon: "message-circle", group: "Look things up", run: () => void this.openChat() },
       { id: "web", name: "Web", icon: "globe", group: "Look things up", run: () => this.web() },
@@ -603,19 +604,33 @@ export default class BaseDesk extends Plugin {
     return c.executeCommandById(id) as boolean;
   }
 
-  /** A drawing made here and left without a line in it goes to Trash, so that a tap by mistake leaves nothing behind. */
-  private async dropBlank(f: TFile) {
-    const shown = () => { let on = false; const ws = this.app.workspace; ws.iterateAllLeaves((l) => { const side = l.getRoot(); if (side === ws.leftSplit || side === ws.rightSplit) return; /* outline and links only follow a page */ if ((l.view as any).file === f || (l.getViewState().state as any)?.file === f.path) on = true; }); return on; };
-    for (let i = 0; i < 40 && !shown(); i++) await sleep(150);
-    while (shown()) { await sleep(1500); if (this.gone) return; }
-    await sleep(2500); // Excalidraw saves as it closes
-    const now = this.app.vault.getFileByPath(f.path); if (!now || shown() || !(await this.store.isBlank(now))) return;
-    if (Object.values(this.app.metadataCache.resolvedLinks).some((x) => f.path in x)) return; // it is on a project or a page
-    await this.trash([now]);
+  /** What was made here and left without a mark goes to Trash, so a tap by mistake leaves nothing behind. */
+  async dropBlank(f: TFile, quiet = false) {
+    const KEY = "base-desk-fresh", list = () => (this.app.loadLocalStorage(KEY) as string[] | null) ?? [], s = this.store, done = () => this.app.saveLocalStorage(KEY, list().filter((x) => x !== f.path));
+    if (list().includes(f.path) && !quiet && this.watched.has(f.path)) return;
+    this.watched.add(f.path); this.app.saveLocalStorage(KEY, [...new Set([...list(), f.path])].slice(-30)); // looked at again after Obsidian was closed
+    try {
+      for (let i = 0; i < 40 && !s.isShown(f); i++) await sleep(150);
+      for (;;) {
+        while (s.isShown(f) || this.recorder.file === f && this.recorder.active) { await sleep(1500); if (this.gone) return; }
+        await sleep(2500); if (this.gone) return; // the editors save as they close
+        if (!s.isShown(f)) break;
+      }
+      const now = this.app.vault.getFileByPath(f.path); if (!now || !(await s.isBlank(now)) || s.pointed(now)) { done(); return; }
+      if (s.kind(now) === "meeting" && moment(s.dayOf(now) + " " + (/^\d\d:\d\d/.exec(String(s.fm(now).time ?? ""))?.[0] ?? "00:00")).isAfter(moment())) { done(); return; } // planned for later
+      if (s.isShown(now)) return;
+      for (const p of s.all("project")) await s.detach(p, now);
+      done(); const pdf = Object.entries(this.settings.inked).find(([, t]) => t === now.path)?.[0];
+      if (pdf || quiet) { if (pdf) { const { [pdf]: _, ...inked } = this.settings.inked; await this.set({ inked }, false); } await s.trash(now); } else await this.trash([now]);
+    } finally { this.watched.delete(f.path); }
   }
+  private watched = new Set<string>();
+  /** Things that were blank when Obsidian was closed. */
+  private dropOld() { for (const p of (this.app.loadLocalStorage("base-desk-fresh") as string[] | null) ?? []) { const f = this.app.vault.getFileByPath(p); if (f) void this.dropBlank(f).catch((e) => console.error("Base Desk: blank page", e)); else this.app.saveLocalStorage("base-desk-fresh", ((this.app.loadLocalStorage("base-desk-fresh") as string[] | null) ?? []).filter((x) => x !== p)); } }
   private gone = false;
   make(kind: "notebook" | "board", to: TFile | null) {
-    if (kind === "board" && !to) { const off = this.app.vault.on("create", (f) => { if (f instanceof TFile && (f.extension === "canvas" || /\.excalidraw(\.md)?$/i.test(f.name))) { this.app.vault.offref(off); void this.dropBlank(f).catch((e) => console.error("Base Desk: blank drawing", e)); } }); window.setTimeout(() => this.app.vault.offref(off), 15000); }
+const right = (f: TFile) => kind === "board" ? f.extension === "canvas" || /\.excalidraw(\.md)?$/i.test(f.name) : /\.(notebook|page)\.md$/i.test(f.name) && !this.store.kept(f.path);
+    const off = this.app.vault.on("create", (f) => { if (f instanceof TFile && right(f)) { this.app.vault.offref(off); void this.dropBlank(f).catch((e) => console.error("Base Desk: blank page", e)); } }); window.setTimeout(() => this.app.vault.offref(off), kind === "board" ? 15000 : 180000); // a notebook is made after its window
     this.waiting = to ? { kind, to, until: Date.now() + 3 * 60 * 1000 } : null;
     if (kind === "notebook") this.command("finenotes:create-handwriting-note", "Notebooks could not start. Look in Settings, Base Desk.");
     else if ((this.app as any).commands.commands["obsidian-excalidraw-plugin:excalidraw-autocreate-newtab"])

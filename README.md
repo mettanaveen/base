@@ -1,10 +1,12 @@
-# Base Desk 0.2.10
+# Base Desk 0.2.11
 
 One black and white desk in Obsidian for notebooks, drawings, reading, meetings, tasks, projects and AI. It needs Obsidian 1.13 or newer.
 
 FineNotes (notebooks, pen, PDF markup), Excalidraw (boards), TaskNotes (repeats, reminders, time), Git and GSync are inside it, complete. You do not need them as separate plugins. Git and GSync stay off until you turn them on in Settings, Base Desk.
 
 ## Install
+
+Step by step, for every device: [STEPS.md](STEPS.md).
 
 Works on iPad, iPhone, Android phones and tablets, Windows, Mac and Linux. Android has been tested in simulation only; reports are welcome.
 
@@ -69,6 +71,17 @@ Every change on a project is noted: when, what and where. Open an entry to see t
 
 **All tools, Update Base Desk** (also in Settings, Base Desk, Files). Choose **From GitHub**, or **From a file** and pick the zip. It goes straight into the plugin's folder, so nothing is unzipped among your notes. If something goes wrong, the old version is put back. It never updates by itself.
 
+## Recordings
+
+- **Meetings** never record by themselves. Make one for notes and tasks, and tap **Start recording** on its page only if you want sound.
+- **PDFs, notebooks and notes:** the microphone in the tool column. A dot on it means there are recordings; tap it, then **All recordings here**. The ••• menu of the file in Library has **Recordings** too.
+- **All tools, Recordings** has every recording, with the page it was made on. **Open** or **Go to page** takes you there.
+
+## Writing on a PDF
+
+- **Select text** (the letter A with a cursor) works while you write on a PDF: tap a word, or draw across words with the Pencil or the mouse. A finger moves the page. **Done** gives you your pen back.
+- **More, Layers:** make layers on a page, tap one to write on it, and use the eye to show or hide it. Tap the layer you are on again to rename or lock it, hold one to delete it. Each page has its own layers.
+
 ## Hiding and cleaning up
 
 - The ••• menu of a folder in Library has **Hide folder**, **Delete folder and everything in it** and **Delete folder, keep the files**. A single file has **Hide** too. Hiding changes nothing in the file, and tasks and projects inside go on as before.
@@ -77,7 +90,7 @@ Every change on a project is noted: when, what and where. Open an entry to see t
 - The same window shows the space used by PDFs, recordings, pictures, notebooks and drawings. Tap one for its biggest files. Trash and the offline downloads (speech, translation, dictionary) are listed with their size and can be cleared.
 - Voice is recorded in speech quality, about 29 MB an hour.
 - Unzipped Base Desk downloads are hidden by themselves. AI chats are in AI chat, and in Library when you search.
-- A new drawing that you leave empty goes to Trash by itself.
+- A note, notebook, drawing or meeting that you make here and leave without a word or a line goes to Trash by itself. A meeting planned for later stays.
 - What you delete goes to Trash as one thing and can be put back.
 
 ## Working with someone

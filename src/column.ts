@@ -1,3 +1,5 @@
+import { PageWords } from "./pagewords";
+import { RecordingsSheet } from "./recordings";
 import { App, FileView, addIcon, MarkdownView, Menu, Modal, Notice, Platform, TFile, View, WorkspaceLeaf, loadPdfJs, setIcon } from "obsidian";
 import { between, caretAt } from "./select";
 import type BaseDesk from "./main";
@@ -213,8 +215,8 @@ export class Column {
   private mic(col: HTMLElement, v: FileView) {
     const side = this.side, flags = this.flags.get(v)!; let box: VoiceBox | null = null;
     const done = () => { box = null; b.removeClass("is-on"); };
-    const b = this.button(col, "mic", "Voice note", () => { if (box) { box.close(); return; } box = new VoiceBox(this.plugin, v.containerEl, () => side.voices(), (path) => side.voice(path), done, { get: (path) => side.words(path), set: (path, t) => side.spoken(path, t) }); b.addClass("is-on"); });
-    void flags; this.onDrop(v, () => box?.close());
+    const b = this.button(col, "mic", "Voice note", () => { if (box) { box.close(); return; } box = new VoiceBox(this.plugin, v.containerEl, () => side.voices(), (path) => side.voice(path), done, { get: (path) => side.words(path), set: (path, t) => side.spoken(path, t) }, { count: () => side.allVoices(), open: () => { const f = v.file; if (f) new RecordingsSheet(this.plugin, f, (n) => this.pages(v, v.getViewType() === "pdf" ? "pdf" : "notebook").go(n)).open(); } }); b.addClass("is-on"); });
+    flags.push([b, () => { b.toggleClass("has-voice", side.allVoices() > 0); return !!box; }]); this.onDrop(v, () => box?.close());
   }
   private lit(v: View) { for (const [b, on] of this.flags.get(v) ?? []) b.toggleClass("is-on", on()); }
   private onDrop(v: View, f: () => void) { const l = this.tidy.get(v) ?? []; l.push(f); this.tidy.set(v, l); }
@@ -229,6 +231,28 @@ export class Column {
     this.onDrop(v, () => stop?.());
   }
   /** Tap a word, or drag across text. */
+  /** Select the printed words while writing on a PDF. */
+  private pick(col: HTMLElement, v: FileView, file: TFile) {
+    let on: PageWords | null = null, strip: HTMLElement | null = null;
+    const end = () => { const w = on; on = null; w?.close(); strip?.remove(); strip = null; b.removeClass("is-on"); v.containerEl.removeClass("bd-selecting"); };
+    const b = this.button(col, "bd-letter", "Select text", () => {
+      if (on) { end(); return; }
+      const s = (v as any).surface, bg = s?.document?.pages?.[s.currentPage]?.backdrop, book = (bg?.kind === "pdf" ? this.plugin.app.vault.getFileByPath(bg.path) : null) ?? this.plugin.store.bookOf(file);
+      if (!book) { new Notice("This page has no printed words."); return; }
+      b.addClass("is-on"); v.containerEl.addClass("bd-selecting"); on = new PageWords(this.plugin, v, book, end);
+      strip = v.containerEl.createDiv({ cls: "bd-strip-say" }); strip.createSpan({ text: Platform.isMobile ? "Tap a word, or draw across words with the Pencil." : "Click a word or drag across text." });
+      strip.createEl("button", { text: "Done" }).onclick = end;
+    });
+    this.onDrop(v, end);
+  }
+  /** Layers of the page in front. FineNotes offers them on boards only, but keeps and draws them on every page. */
+  private layers(v: FileView, at: HTMLElement) {
+    const h = (v as any).layersHost, s = (v as any).surface; if (!h?.toggle || !s?.boardLayers) { new Notice("Layers are not available here."); return; }
+    h.board = () => { const s = (v as any).surface; return s?.document?.pages?.[s.currentPage] ?? null; };
+    h.toggle(at);
+    const el = h.panel?.el as HTMLElement | undefined, col = at.closest(".bd-tools")?.getBoundingClientRect(); // beside the column, not over it
+    if (el?.isConnected && col) el.setCssStyles({ left: Math.min(col.right + 6, window.innerWidth - el.offsetWidth - 6) + "px", right: "auto" });
+  }
   private selecting(col: HTMLElement, v: FileView) {
     let strip: HTMLElement | null = null;
     const sel = this.plugin.select, host = () => v.contentEl.querySelector<HTMLElement>(".pdfViewer, .pdf-viewer") ?? v.contentEl;
@@ -382,9 +406,9 @@ export class Column {
     this.flags.get(v)!.push([this.button(col, "layout-grid", "Pages", press("thumbnails")), () => !!strip()?.isOpen]);
     this.beside3(col, v, book);
     this.button(col, "panel-right-dashed", "Page margin", () => this.margin(v));
-    this.more(col, v, file, () => [...this.room4(v, ["All pages, large", () => { if (!strip()?.isOpen) press("thumbnails")(); window.setTimeout(() => strip()?.setOverview?.(true, true), 60); }]), ["circle-dot", "Record while writing", press("record")], ["scan-text", "Writing to text", cmd(FINE + ":transcribe-page")], ["ruler", "Ruler", press("ruler")], ["bandage", "Cover tape", press("tape")], ["sticker", "Stickers", press("sticker")],
+    this.more(col, v, file, () => [...this.room4(v, ["All pages, large", () => { if (!strip()?.isOpen) press("thumbnails")(); window.setTimeout(() => strip()?.setOverview?.(true, true), 60); }]), ["layers", "Layers", () => this.layers(v, col.querySelector<HTMLElement>('[aria-label="More"]') ?? col)], ["circle-dot", "Record while writing", press("record")], ["scan-text", "Writing to text", cmd(FINE + ":transcribe-page")], ["ruler", "Ruler", press("ruler")], ["bandage", "Cover tape", press("tape")], ["sticker", "Stickers", press("sticker")],
       ["scan-line", "Scan paper", cmd(FINE + ":scan-document")], ["file-output", "Export", press("share")], ["settings-2", "Notebook settings", press("settings")]], press("search"));
-    if (book) this.button(col, "bd-letter", "Select text", cmd(FINE + ":toggle-text-layer")); else this.tags(col, v, file);
+    if (book) this.pick(col, v, file); else this.tags(col, v, file);
     const zoom = (part: number) => () => {
       const s = view.surface; if (!s) return;
       const n = s.currentPage, box = s.surfaceEl.getBoundingClientRect();
@@ -544,6 +568,7 @@ export class Column {
       if (!to) return;
       await p.set({ inked: { ...p.settings.inked, [pdf.path]: to.path } }, false);
       await p.app.fileManager.processFrontMatter(to, (fm) => { fm.book = `[[${pdf.path}]]`; });
+      const fresh = to; window.setTimeout(() => void p.dropBlank(fresh, true).catch((e) => console.error("Base Desk: blank writing", e)), 4000);
     }
     await v.leaf.openFile(to, { active: true });
     for (let i = 0; i < 60; i++) {

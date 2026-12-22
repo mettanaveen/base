@@ -122,7 +122,7 @@ export function lookUp(p: BaseDesk, host: HTMLElement, name: string, got: { imag
 /** A short recording for one page. Nothing is recorded until the round button is pressed. */
 export class VoiceBox {
   el: HTMLElement; private rec: MediaRecorder | null = null; private stream: MediaStream | null = null; private clock = 0; private n = 0;
-  constructor(private p: BaseDesk, host: HTMLElement, private list: () => string[], private made: (path: string) => Promise<void>, private gone: () => void, private words: { get: (path: string) => string; set: (path: string, t: string) => Promise<void> }) {
+  constructor(private p: BaseDesk, host: HTMLElement, private list: () => string[], private made: (path: string) => Promise<void>, private gone: () => void, private words: { get: (path: string) => string; set: (path: string, t: string) => Promise<void> }, private all: { count: () => number; open: () => void }) {
     this.el = host.createDiv({ cls: "bd-voice" }); this.draw();
   }
   private time(n: number) { return `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, "0")}`; }
@@ -136,6 +136,7 @@ export class VoiceBox {
       const one = body.createDiv({ cls: "bd-voice-one" }), a = one.createEl("audio", { attr: { controls: "", preload: "metadata", src: this.p.app.vault.getResourcePath(f) } }), said = this.words.get(path);
       if (said) { const box = one.createDiv({ cls: "bd-live-list" }); for (const l of said.split("\n")) { const m = /^\[(?:\d+\/)?(\d+):(\d\d)\] (.*)$/.exec(l), r = box.createDiv({ cls: "bd-live-line" }); if (m) { r.createSpan({ cls: "bd-time", text: `${m[1]}:${m[2]}` }); r.onclick = () => { a.currentTime = +m[1] * 60 + +m[2]; void a.play(); }; } r.createDiv({ text: m ? m[3] : l }); } }
     }
+    const n = this.all.count(); if (!this.rec && n) { const b = body.createEl("button", { cls: "bd-link bd-voice-all", text: `All recordings here (${n})` }); b.onclick = () => this.all.open(); }
     if (this.live) el.appendChild(this.live.el);
   }
   private async start() {
@@ -146,7 +147,7 @@ export class VoiceBox {
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     this.kept = new Promise((ok) => { rec.onstop = () => void (async () => {
       try {
-        if (chunks.length) { const s = this.p.store, path = await s.free(s.root() + "/Recordings", moment().format("YYYY-MM-DD HHmmss") + " voice note", rec.mimeType.includes("mp4") ? "m4a" : "webm"); const f: TFile = await this.p.app.vault.createBinary(path, await new Blob(chunks, { type: rec.mimeType }).arrayBuffer()); await made(f.path); const said = await live.end(); if (said.length) await this.words.set(f.path, Live.lines(said).replace(/^\[1\//gm, "[")); }
+        if (chunks.length) { const s = this.p.store, path = await s.free(s.root() + "/Recordings", moment().format("YYYY-MM-DD HHmmss") + " voice note", rec.mimeType.includes("mp4") ? "m4a" : "webm"); const f: TFile = await this.p.app.vault.createBinary(path, await new Blob(chunks, { type: rec.mimeType }).arrayBuffer()); await made(f.path); if (this.el.isConnected && !this.rec) this.draw(); /* playable at once; the words follow */ const said = await live.end(); if (said.length) await this.words.set(f.path, Live.lines(said).replace(/^\[1\//gm, "[")); }
       } catch (e) { new Notice("The voice note could not be saved: " + (e as Error).message, 0); }
       ok();
     })(); });

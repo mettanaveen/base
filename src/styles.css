@@ -537,7 +537,7 @@ body.bd-paper .metadata-container { --metadata-label-text-color: var(--bd-ink); 
 
 /* What belongs to a PDF or a notebook is kept out of sight in the file list. */
 .nav-folder:has(> .nav-folder-title[data-path$="/Kept with PDFs"]), .nav-folder:has(> .nav-folder-title[data-path$="/Side notes"]), .nav-folder-children:has(> .nav-file > .nav-file-title[data-path$=".notebook.md"], > .nav-file > .nav-file-title[data-path$=".page.md"]) > .nav-folder:has(> .nav-folder-title:is([data-path$="/Pages"], [data-path$="/AI chats"], [data-path$="/Exports"], [data-path$="/Images"], [data-path$="/Recordings"], [data-path$="/Transcripts"])) { display: none; }
-.bd-by-arrows rect.is-mark { fill: #cfcfcf; mix-blend-mode: multiply; }
+.bd-by-arrows rect.is-mark { fill: rgba(0,0,0,.18); } .theme-dark .bd-by-arrows rect.is-mark { fill: rgba(255,255,255,.28); }
 .bd-dirs { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; margin: 10px 0 16px; } .bd-dir { display: flex; align-items: center; border: 1px solid var(--bd-ink); min-height: 52px; } .bd-dir .bd-row-main { flex: 1; min-width: 0; padding: 0 4px 0 12px; min-height: 50px; } .bd-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .bd-has-tools :is(.goodobsidian-body, .goodobsidian-surface) { --goodobsidian-paper: #fff; }
 
@@ -692,3 +692,15 @@ body.bd-paper .excalidraw :is(.Island, .main-menu-trigger, .help-icon, .zoom-act
 .bd-size { width: 100%; min-height: 44px; } .bd-size .bd-row-title { flex: 1; text-align: left; } button.bd-size { cursor: pointer; background: none; box-shadow: none; border-radius: 0; }
 .bd-size.is-open { font-weight: 600; } .bd-sizes { margin: 0 0 12px 16px; } .bd-tidy > button.bd-row-main { text-align: left; display: block; }
 .bd-tidy-all { margin: 10px 0 4px; }
+
+/* Recordings of a book, a note or everything */
+.bd-recs-one { padding: 10px 0; border-bottom: 1px solid var(--bd-line); } .bd-recs-top { display: flex; align-items: center; gap: 8px; } .bd-recs-top .bd-row-main { flex: 1; min-width: 0; } .bd-recs-one audio { width: 100%; height: 40px; margin-top: 6px; } .bd-recs-one summary { min-height: 36px; display: flex; align-items: center; cursor: pointer; } .bd-recs-said { white-space: pre-wrap; max-height: 200px; overflow: auto; }
+.bd-voice-all { flex: 1 1 100%; min-height: 44px; text-align: left; } .has-voice { position: relative; } .has-voice::after { content: ""; position: absolute; right: 7px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.bd button.bd-meet-rec.is-more.is-start { background: var(--bd-ink); color: var(--bd-paper); }
+/* The unseen words over a PDF page that is written on */
+.bd-pagewords { position: absolute; z-index: 6; overflow: hidden; pointer-events: none; } .bd-pagewords > .page { position: absolute; left: 0; top: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; transform-origin: 0 0; }
+.bd-pagewords .textLayer { position: absolute; inset: 0; opacity: 1; overflow: visible; line-height: 1; color: transparent; } .bd-pagewords .textLayer span { position: absolute; white-space: pre; transform-origin: 0 0; color: transparent; font-family: sans-serif; cursor: text; pointer-events: none; } .bd-pagewords.is-live .textLayer span { pointer-events: auto; }
+.goodobsidian-layers.goodobsidian-more { border-radius: 0; border: 1px solid var(--bd-ink); box-shadow: none; font-family: var(--bd-font); } .goodobsidian-layers .goodobsidian-layer-row { min-height: 44px; border-radius: 0; } .goodobsidian-layers .goodobsidian-layer-row.is-active { background: var(--bd-ink); color: var(--bd-paper); } .goodobsidian-layers .goodobsidian-layer-row.is-active :is(button, .svg-icon, span) { color: var(--bd-paper); } .goodobsidian-layers .goodobsidian-layer-row.is-off .goodobsidian-more-label { opacity: .5; }
+.goodobsidian-layers :is(.goodobsidian-layer-eye, .goodobsidian-layers-add) { min-width: 44px; min-height: 44px; }
+.goodobsidian-layers .goodobsidian-layers-add { position: static; } .goodobsidian-layers .goodobsidian-layers-add .svg-icon { width: 22px; height: 22px; color: var(--bd-ink); }
+.goodobsidian-layers .goodobsidian-layers-head { display: flex; align-items: center; justify-content: space-between; text-align: left; padding: 0 4px 0 12px; }

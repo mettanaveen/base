@@ -111,7 +111,7 @@ export class DecisionSheet extends Modal {
 }
 
 export class MeetingAsk extends Modal {
-  constructor(app: App, private day: string, private recent: { name: string; day: string; go: () => void }[], private done: (name: string, day: string, time: string, record: boolean) => void) { super(app); }
+  constructor(app: App, private day: string, private recent: { name: string; day: string; go: () => void }[], private done: (name: string, day: string, time: string) => void) { super(app); }
   onOpen() {
     this.modalEl.addClass("bd-modal"); this.titleEl.setText("New meeting");
     const i = this.contentEl.createEl("input", { type: "text", attr: { placeholder: "What is it about?", "aria-label": "Meeting name" } });
@@ -119,14 +119,13 @@ export class MeetingAsk extends Modal {
     const d = r.createEl("input", { type: "date", attr: { "aria-label": "Date" } }), h = r.createEl("input", { type: "time", attr: { "aria-label": "Time" } });
     d.value = this.day; h.value = moment().format("HH:mm");
     const foot = this.contentEl.createDiv({ cls: "bd-modal-foot" });
-    const go = (record: boolean) => { this.close(); this.done(i.value.trim() || "Meeting", d.value || this.day, h.value, record); };
-    foot.createEl("button", { cls: "bd-button", text: "Only write" }).onclick = () => go(false);
-    foot.createEl("button", { cls: "bd-solid", text: "Write and record" }).onclick = () => go(true);
+    const go = () => { this.close(); this.done(i.value.trim() || "Meeting", d.value || this.day, h.value); };
+    foot.createEl("button", { cls: "bd-solid", text: "Create" }).onclick = go; i.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); go(); } };
     if (this.recent.length) {
       this.contentEl.createEl("h3", { cls: "bd-goon", text: "Or go on with one, on the same page" });
       for (const m of this.recent) { const b = this.contentEl.createEl("button", { cls: "bd-place-row" }); setIcon(b.createSpan(), "mic"); const t = b.createDiv(); t.createDiv({ text: m.name }); t.createDiv({ cls: "bd-under", text: "Last on " + m.day }); b.onclick = () => { this.close(); m.go(); }; }
     }
-    this.contentEl.createDiv({ cls: "bd-empty", text: "Recording can stop if the screen locks. Ask people before you record them." });
+    this.contentEl.createDiv({ cls: "bd-empty", text: "Write, add tasks, or tap Start recording on the page. Ask people before you record them." });
     i.focus();
   }
 }

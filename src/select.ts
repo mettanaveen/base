@@ -36,6 +36,8 @@ export class SelectBar {
     const el = this.held?.el ?? document.body.createDiv({ cls: "bd-held" + (host.closest(".bd-win") ? " is-win" : "") });
     this.held = { range, host, text: text.trim(), el }; this.paint(); this.hide(); if (bar) this.look();
   }
+  /** The page under held words moved. */
+  moved() { if (this.held) this.follow(); }
   private follow() {
     cancelAnimationFrame(this.frame);
     this.frame = requestAnimationFrame(() => { if (!this.held) return; if (!this.held.range.startContainer.isConnected || !this.held.range.endContainer.isConnected) { this.free(); return; } this.paint(); this.hide(); window.clearTimeout(this.timer); this.timer = window.setTimeout(() => this.look(), 160); });
@@ -159,8 +161,8 @@ export class SelectBar {
     button("copy", "Copy", () => { this.hide(); this.free(); void navigator.clipboard.writeText(text).then(() => new Notice("Copied.")); }, false);
     add("share", "Share", () => { const n = navigator as any; if (n.share) void n.share({ text }).catch(() => {}); else void navigator.clipboard.writeText(text).then(() => new Notice("Copied. Paste it where you like.")); });
     if (side && on) {
-      add("pen-line", "Highlight", () => { side.shade(text, rows.map((q) => [(q.x - on.x) / on.width, (q.y - on.y) / on.height, q.width / on.width, q.height / on.height])); window.getSelection()?.removeAllRanges(); });
-      add("bd-notes-side", "Side note", () => void side.add("S", text, [(box.x + box.width / 2 - on.x) / on.width, (box.y + box.height / 2 - on.y) / on.height]));
+      add("pen-line", "Highlight", () => { side.shade(text, rows.map((q) => [(q.x - on.x) / on.width, (q.y - on.y) / on.height, q.width / on.width, q.height / on.height]), +(page ?? 0)); window.getSelection()?.removeAllRanges(); });
+      add("bd-notes-side", "Side note", () => void side.add("S", text, [(box.x + box.width / 2 - on.x) / on.width, (box.y + box.height / 2 - on.y) / on.height], +(page ?? 0)));
     }
     if (one) add("book-plus", "Save vocabulary", () => void p.dictionary.keepWord(text, file ? p.store.name(file) : "").catch((e) => new Notice((e as Error).message)));
     add("list-checks", "Task", () => void p.store.task(text.split("\n")[0].slice(0, 120), null, file ? p.store.homeOf(file) : null, file ? { from: file, body: src + "\n" } : {}).then(() => new Notice("Added to Tasks, with a link back.")));
@@ -197,8 +199,8 @@ function textOf(range: Range) {
 }
 /** Where a finger points in the text of `host`, seen through `cover`. */
 export function caretAt(x: number, y: number, host: HTMLElement, cover?: HTMLElement): Range | null {
-  if (cover) cover.style.display = "none";
-  try { const c = document.caretRangeFromPoint(x, y); return c && c.startContainer.nodeType === Node.TEXT_NODE && host.contains(c.startContainer) ? c : null; } finally { if (cover) cover.style.display = ""; }
+  if (cover) cover.style.display = "none"; host.addClass("is-live");
+  try { const c = document.caretRangeFromPoint(x, y); return c && c.startContainer.nodeType === Node.TEXT_NODE && host.contains(c.startContainer) ? c : null; } finally { host.removeClass("is-live"); if (cover) cover.style.display = ""; }
 }
 /** From one point in the text to another, whichever comes first. */
 export function between(a: Range, b: Range) {

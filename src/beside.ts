@@ -132,13 +132,15 @@ export class Beside {
   private key(n = this.pages().at) { const b = this.kind === "notebook" && this.twin ? (this.v as any).surface?.document?.pages?.[n - 1]?.backdrop : null; if (b?.kind === "pdf") return String(b.page + 1); return this.kind === "notebook" ? String((this.v as any).surface?.document?.pages?.[n - 1]?.id ?? n) : this.kind === "note" ? "1" : String(n); }
   private here() { const n = this.pages().at; return this.file.page(this.key(n), n); }
 
+  /** The page of the PDF the words are on; it need not be the one in front. */
+  private there(on: number) { if (!on || !this.twin) return this.here(); if (this.kind === "pdf") return this.file.page(String(on), on); const i = ((this.v as any).surface?.document?.pages ?? []).findIndex((x: any) => x.backdrop?.kind === "pdf" && x.backdrop.page === on - 1); return i < 0 ? this.here() : this.file.page(String(on), i + 1); }
   flip(what: "S" | "F" | "paper") {
     this.open[what] = !this.open[what];
     if (this.open[what] && what !== "paper" && !this.here().notes.some((n) => n.kind === what)) { this.add(what); return; }
     this.draw();
   }
-  add(kind: "S" | "F", text = "", at: [number, number] | null = null) {
-    const page = this.here(), empty = page.notes.find((n) => n.kind === kind && !n.text && !n.ink && !n.at);
+  add(kind: "S" | "F", text = "", at: [number, number] | null = null, on = 0) {
+    const page = this.there(on), empty = page.notes.find((n) => n.kind === kind && !n.text && !n.ink && !n.at);
     const n: Note = text || !empty ? { kind, text, ink: "", at } : empty;
     if (n !== empty) page.notes.push(n);
     this.open[kind] = true; this.grown.add(n); if (text) { this.tools.set(n, "text"); this.save(); }
@@ -148,8 +150,8 @@ export class Beside {
     return n;
   }
   /** Mark words, or take the mark off words that have it. */
-  shade(text: string, boxes: number[][]) {
-    const page = this.here(), over = (a: number[], b: number[]) => a[0] < b[0] + b[2] - 0.002 && b[0] < a[0] + a[2] - 0.002 && a[1] < b[1] + b[3] * 0.6 && b[1] < a[1] + a[3] * 0.6, was = page.marks ?? [];
+  shade(text: string, boxes: number[][], on = 0) {
+    const page = this.there(on), over = (a: number[], b: number[]) => a[0] < b[0] + b[2] - 0.002 && b[0] < a[0] + a[2] - 0.002 && a[1] < b[1] + b[3] * 0.6 && b[1] < a[1] + a[3] * 0.6, was = page.marks ?? [];
     const left = was.filter((m) => !m.boxes.some((a) => boxes.some((b) => over(a, b))));
     page.marks = left.length < was.length ? left : [...was, { text, boxes }];
     this.save(); this.shaded();
@@ -168,6 +170,8 @@ export class Beside {
   async voice(path: string) { this.here().voice.push(path); await this.file.save(); }
   async spoken(path: string, words: string) { const p = this.file.pages.find((x) => x.voice.includes(path)); if (!p) return; const w = (p.words ??= {}); if (words) w[path] = words; else delete w[path]; await this.file.save(); }
   words(path: string) { return this.file.pages.find((x) => x.voice.includes(path))?.words?.[path] ?? ""; }
+  /** How many recordings the whole book has. */
+  allVoices() { return this.file.pages.reduce((n, p) => n + p.voice.filter((v) => this.p.app.vault.getFileByPath(v)).length, 0); }
   voices() { return this.file.has(this.key())?.voice ?? []; }
   count(kind: "S" | "F") { return this.file.has(this.key())?.notes.filter((n) => n.kind === kind && (n.text || n.ink || n.at)).length ?? 0; }
 

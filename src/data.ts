@@ -492,7 +492,7 @@ export class Store {
   }
 
   async trash(f: TFile) {
-    const fs = this.app.vault.adapter, base = `${this.bin}/${moment().format("YYYYMMDD-HHmmss-SSS")}`;
+    const own = this.ownDir(f), fs = this.app.vault.adapter, base = `${this.bin}/${moment().format("YYYYMMDD-HHmmss-SSS")}`;
     for (const path of await this.withPages(f)) {
       const to = `${base}/${path}`;
       const parts = to.split("/").slice(0, -1);
@@ -501,7 +501,11 @@ export class Store {
       if (!(await fs.exists(path)) && (await fs.exists(to))) continue;
       try { await fs.rename(path, to); } catch (e) { if ((await fs.exists(path)) || !(await fs.exists(to))) throw e; }
     }
+    // The folder a notebook had for itself, once nothing is left in it.
+    if (own && (await this.bare(own.path))) { const left = this.app.vault.getFolderByPath(own.path); if (left) await this.app.vault.delete(left, true); }
   }
+  /** Not one file in it, also no hidden one. */
+  private async bare(d: string): Promise<boolean> { const fs = this.app.vault.adapter; if (!(await fs.exists(d))) return false; const l = await fs.list(d); if (l.files.length) return false; for (const x of l.folders) if (!(await this.bare(x))) return false; return true; }
 
   /** A whole folder with all that is in it, as one thing in the trash. Writing on its PDFs goes along. */
   async trashFolder(d: TFolder) {
@@ -531,34 +535,82 @@ export class Store {
   /** Folders with nothing in them, also no hidden files. The ones that Base Desk or a notebook needs are left out. */
   async hollow(): Promise<TFolder[]> {
     const v = this.app.vault, own = v.getFiles().map((f) => this.ownDir(f)?.path).filter((x): x is string => !!x), out: TFolder[] = [];
-    const bare = async (d: string): Promise<boolean> => { const l = await v.adapter.list(d); if (l.files.length) return false; for (const x of l.folders) if (!(await bare(x))) return false; return true; };
     for (const d of v.getAllFolders(false).sort((a, b) => a.path.length - b.path.length)) {
       const p = d.path; if (p === this.root() || p.startsWith(this.root() + "/") || this.root().startsWith(p + "/") || p === "FineNotes inbox" || own.some((o) => p === o || p.startsWith(o + "/")) || out.some((o) => p.startsWith(o.path + "/"))) continue;
-      if (await bare(p)) out.push(d);
+      if (await this.bare(p)) out.push(d);
     }
     return out;
   }
 
-  /** Nothing was ever written or drawn in it. Only sure cases: anything that cannot be read counts as not empty. */
+  /** Nothing was ever written or drawn in it. Only sure cases: anything that cannot be read, or that something points to, counts as not blank. */
   async isBlank(f: TFile): Promise<boolean> {
     try {
-      const text = await this.app.vault.read(f);
+      const text = await this.app.vault.read(f), k = this.kind(f), body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
       if (f.extension === "canvas") { const c = text.trim() ? JSON.parse(text) : {}; return !(c.nodes ?? []).length && !(c.edges ?? []).length; }
       if (/\.excalidraw\.md$/i.test(f.name) || f.extension === "excalidraw") {
         const ea = (window as any).ExcalidrawAutomate?.getAPI?.(); if (!ea?.getSceneFromFile) return false;
         try { const s = await ea.getSceneFromFile(f); return Array.isArray(s?.elements) && !s.elements.some((x: any) => !x.isDeleted); } finally { ea.destroy?.(); }
       }
-      return f.extension === "md" && !text.trim();
+      if (f.extension !== "md") return false;
+      if (/\.(notebook|page)\.md$/i.test(f.name)) return !(await this.used(f, body));
+      if (k !== "note" && k !== "meeting") return false;
+      const usual = new Set(["position", "created", "project", ...(k === "meeting" ? ["type", "date", "time", "after"] : [])]), fm = this.fm(f);
+      if (Object.keys(fm).some((x) => !usual.has(x) && fm[x] !== null && fm[x] !== "")) return false;
+      return !(k === "meeting" ? body.replace(/^## .*$/gm, "").replace(/^\s*- \[ \]\s*$/gm, "") : body).trim();
     } catch { return false; }
   }
-  /** Blank notes and drawings that nothing links to and that are not open or just made. */
+  /** Whether a notebook holds a stroke, words, a picture, a recording, or pages that came from a PDF. */
+  private async used(f: TFile, body: string): Promise<boolean> {
+    if (body.replace(/%%[\s\S]*?%%/g, "").replace(/^# .*$/gm, "").trim()) return true;
+    const texts = [body], own = this.ownDir(f), id = /device-pages=([a-z0-9]+)/.exec(body)?.[1], pages = `${f.parent && !f.parent.isRoot() ? f.parent.path + "/" : ""}Pages/`;
+    for (const x of this.app.vault.getFiles()) {
+      if (id && x.path.startsWith(`${pages}${id}/`) && x.extension === "md") texts.push(await this.app.vault.read(x));
+      else if (own && x !== f && x.path.startsWith(own.path + "/")) return true; // a picture, a recording, an export
+    }
+    const holds = new Set(["strokes", "images", "textBoxes", "tables", "graphs", "equations", "comments", "spots", "sections", "regions", "chapters", "links", "tasks", "connectors", "recordings", "practice", "bookmarked"]), book = this.kept(f.path);
+    const walk = (x: any): boolean => {
+      if (!x || typeof x !== "object") return false;
+      if (x.kind === "pdf" && typeof x.path === "string" && !book) return true;
+      return Object.entries(x).some(([k, v]) => k === "folders" ? false : holds.has(k) ? (Array.isArray(v) ? v.length > 0 : v && typeof v === "object" ? Object.keys(v).length > 0 : !!v) : walk(v));
+    };
+    for (const t of texts) {
+      const packed = /v2[^:%\n]*:([A-Za-z0-9+/=\s]+)%%/.exec(t)?.[1]; if (!packed) return true;
+      const raw = Uint8Array.from(atob(packed.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+      if (walk(JSON.parse(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw" as CompressionFormat))).text()))) return true;
+    }
+    return false;
+  }
+  /** Something else points to it: a task, a side note, another page. A project's own list of files does not count. */
+  pointed(f: TFile): boolean {
+    const c = this.app.metadataCache;
+    return this.app.vault.getMarkdownFiles().some((x) => { if (x === f) return false; const m = c.getFileCache(x); if (!m) return false; const own = this.kind(x) === "project";
+      return [...(own ? [] : m.links ?? []), ...(m.embeds ?? []), ...(m.frontmatterLinks ?? [])].some((l) => c.getFirstLinkpathDest(l.link.split("#")[0], x.path) === f); });
+  }
+  isShown(f: TFile): boolean {
+    let on = false; const ws = this.app.workspace;
+    ws.iterateAllLeaves((l) => { const side = l.getRoot(); if (side === ws.leftSplit || side === ws.rightSplit || !(l as any).containerEl?.offsetParent) return; /* a tab behind the Desk was left */ /* outline and links only follow a page */ if ((l.view as any).file === f || (l.view as any).item === f.path || (l.getViewState().state as any)?.file === f.path) on = true; });
+    return on;
+  }
+  /** Blank notes, notebooks and drawings that nothing points to and that are not open or just made. */
   async blanks(): Promise<TFile[]> {
-    const out: TFile[] = [], open = new Set<string>(), linked = new Set(Object.values(this.app.metadataCache.resolvedLinks).flatMap((x) => Object.keys(x)));
-    const ws = this.app.workspace;
-    ws.iterateAllLeaves((l) => { const side = l.getRoot(); if (side === ws.leftSplit || side === ws.rightSplit) return; /* side panels only follow a page */ const p = (l.view as any).file?.path ?? (l.getViewState().state as any)?.file; if (p) open.add(p); });
+    const out: TFile[] = [];
     for (const f of this.app.vault.getFiles()) {
-      const k = this.kind(f); if ((k !== "note" && k !== "board") || linked.has(f.path) || open.has(f.path) || Date.now() - f.stat.ctime < 6e5 || (k === "note" && f.stat.size > 200) || f.stat.size > 60000) continue;
-      if (await this.isBlank(f)) out.push(f);
+      const k = this.kind(f); if ((k !== "note" && k !== "board" && k !== "notebook") || Date.now() - f.stat.ctime < 6e5 || (k === "note" && (f.stat.size > 400 || this.fm(f).project)) || f.stat.size > 60000) continue;
+      if ((await this.isBlank(f)) && !this.isShown(f) && !this.pointed(f)) out.push(f);
+    }
+    return out;
+  }
+  /** Where each recording was made: the PDF, notebook, note or meeting, and the page in it. */
+  recorded(): Map<string, { file: TFile; page: number }> {
+    const out = new Map<string, { file: TFile; page: number }>(), c = this.app.metadataCache, side = this.root() + "/Side notes/";
+    for (const x of this.app.vault.getMarkdownFiles()) {
+      const m = c.getFileCache(x); if (!m?.embeds?.length || (this.kept(x.path) && !x.path.startsWith(side))) continue;
+      for (const e of m.embeds) {
+        const a = /\.(m4a|webm|mp3|wav|ogg|aac)$/i.test(e.link) ? this.resolve(e.link, x.path) : null; if (!a) continue;
+        if (!x.path.startsWith(side)) { out.set(a.path, { file: x, page: 0 }); continue; }
+        const of = this.resolve(/\[\[([^\]|]+)/.exec(String(this.fm(x).of ?? ""))?.[1] ?? "", x.path); if (!of) continue;
+        const h = [...(m.headings ?? [])].reverse().find((h) => h.level === 2 && h.position.start.offset < e.position.start.offset); out.set(a.path, { file: this.bookOf(of) ?? of, page: +(/^Page (\d+)/.exec(h?.heading ?? "")?.[1] ?? 0) });
+      }
     }
     return out;
   }
@@ -755,7 +807,7 @@ export class Store {
     if (kind === "thought" || kind === "meeting" || kind === "note") await this.setProject(file, to); else if (to) await this.attach(to, file);
   }
   /** Takes a page off a project's list of files. The page itself stays. */
-  private async detach(project: TFile, file: TFile) {
+  async detach(project: TFile, file: TFile) {
     const links = this.app.metadataCache.getFileCache(project)?.links ?? []; if (!links.some((l) => this.resolve(l.link, project.path)?.path === file.path)) return;
     const text = await this.app.vault.read(project), part = this.section(text, "Files");
     const left = part.split("\n").filter((l) => { const m = /^\s*- \[\[([^\]|]+)[^\]]*\]\]\s*$/.exec(l); return !(m && this.app.metadataCache.getFirstLinkpathDest(m[1].split("#")[0], project.path)?.path === file.path); }).join("\n");
