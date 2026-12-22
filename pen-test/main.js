@@ -192,7 +192,12 @@ function expect(l, ms) {
   while (m > 0 && z[2] - l[m][2] < 8) m--;
   let a = m - 1;
   while (a > 0 && l[m][2] - l[a][2] < 8) a--;
-  if (a < 0) return [];
+  if (a < 0) {
+    const d = z[2] - l[m][2], q = ms * 0.6;
+    if (m !== 0 || d < 5 || d > 60) return [];
+    const x = (z[0] - l[0][0]) / d, y = (z[1] - l[0][1]) / d;
+    return Math.hypot(x, y) < 0.05 ? [] : [z[0] + x * q, z[1] + y * q];
+  }
   const d1 = z[2] - l[m][2], d0 = l[m][2] - l[a][2];
   if (d1 <= 0 || d0 <= 0 || d1 > 60 || d0 > 60) return [];
   const vx = (z[0] - l[m][0]) / d1, vy = (z[1] - l[m][1]) / d1, ux = (l[m][0] - l[a][0]) / d0, uy = (l[m][1] - l[a][1]) / d0, v = Math.hypot(vx, vy), u = Math.hypot(ux, uy);
@@ -527,6 +532,12 @@ var PenView = class extends import_obsidian2.TextFileView {
     this.extra = [];
     this.start = 0;
     this.beat = 0;
+    this.first = 0;
+    this.begin = [];
+    this.lateStart = 0;
+    /** Lines that are on the screen but not yet in the picture of their page. */
+    this.owed = [];
+    this.chores = 0;
     // ---- lasso ----
     this.quiet = (e) => {
       if (e.cancelable) e.preventDefault();
@@ -564,6 +575,7 @@ var PenView = class extends import_obsidian2.TextFileView {
     }
     this.done = [];
     this.undone = [];
+    this.owed = [];
     this.cache.clear();
     if (clear) this.placed = false;
     this.measure();
@@ -577,6 +589,7 @@ var PenView = class extends import_obsidian2.TextFileView {
     this.broken = null;
     this.done = [];
     this.undone = [];
+    this.owed = [];
     this.cache.clear();
   }
   /** Puts a PDF under the pages. Without it the ink stays, on white paper. */
@@ -605,8 +618,11 @@ var PenView = class extends import_obsidian2.TextFileView {
         this.pages.forEach((g, i) => {
           if (g.pdf === n) this.redo(i, [0, 0, W, this.tall(i)]);
         });
-        if (this.id === null) this.paint(true);
-        else this.late = true;
+        if (this.id === null && performance.now() - this.lastPen > 300) this.paint(true);
+        else {
+          this.late = true;
+          this.rested();
+        }
       });
       this.measure();
     } catch (e) {
@@ -720,6 +736,8 @@ var PenView = class extends import_obsidian2.TextFileView {
     this.end(false);
     this.unselect();
     window.clearTimeout(this.saveLater);
+    window.clearTimeout(this.chores);
+    this.owed = [];
     window.cancelAnimationFrame(this.frame);
     window.cancelAnimationFrame(this.glide);
     window.clearTimeout(this.settle);
@@ -1012,6 +1030,7 @@ var PenView = class extends import_obsidian2.TextFileView {
   }
   /** Draws one part of a page's picture again. */
   redo(n, r) {
+    this.pay();
     const c = this.cache.get(n);
     if (!c) return;
     const g = c.cv.getContext("2d", { alpha: false }), k = c.scale;
@@ -1027,6 +1046,7 @@ var PenView = class extends import_obsidian2.TextFileView {
   }
   paint(sharp) {
     if (!this.vw || !this.b) return;
+    this.pay();
     const c = this.b, d = this.dpr, z = this.z;
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.fillStyle = this.around;
@@ -1250,6 +1270,7 @@ var PenView = class extends import_obsidian2.TextFileView {
     this.tip([]);
     this.time(e, t, 1);
     this.start = t;
+    this.first = 1;
     this.beat = t;
     this.watch();
   }
@@ -1275,6 +1296,11 @@ var PenView = class extends import_obsidian2.TextFileView {
       if (!this.now) return;
       const by = (_a = this.byWidth)[_b = this.now.w] ?? (_a[_b] = [0, 0]);
       by[1]++;
+      if (this.first) {
+        this.first = 0;
+        this.begin.push(t - this.start);
+        if (t - this.start > 25) this.lateStart++;
+      }
       if (this.frames++ && t - this.beat > 25) {
         this.slow++;
         by[0]++;
@@ -1414,36 +1440,58 @@ var PenView = class extends import_obsidian2.TextFileView {
     else tail(c, s);
     c.restore();
     const under = this.layers.slice(this.layers.findIndex((l) => l.id === (s.l ?? 0)) + 1).some((l) => !l.off);
-    const p = this.cache.get(n);
-    if (p) {
-      const g = p.cv.getContext("2d", { alpha: false });
-      g.setTransform(p.scale, 0, 0, p.scale, 0, 0);
-      pen(g);
-      whole(g, s);
-    }
+    if (this.cache.has(n)) this.owed.push([n, s]);
     if (under) this.fresh(n, s.box);
     const ms = performance.now() - this.start;
     if (user && ms > 150) this.rate.push(this.seen / ms * 1e3);
-    if (n === this.pages.length - 1) {
+    if (n === this.pages.length - 1 && !this.pages[n].pdf) {
       this.grow();
       this.look();
     }
-    if (this.late) {
-      this.late = false;
-      this.look();
-    }
-    this.did([{ page: n, a: was, b: this.pages[n].strokes }]);
+    this.did([{ page: n, a: was, b: this.pages[n].strokes }], true);
   }
   /** Always one empty page at the end, except after the last page of a PDF. */
   grow() {
     if (!this.pages[this.pages.length - 1].pdf) this.pages.push({ strokes: [] });
   }
-  did(s) {
+  did(s, later = false) {
     this.done.push(s);
     if (this.done.length > 300) this.done.shift();
     this.undone = [];
+    if (later) {
+      if (!this.since) this.since = performance.now();
+      this.rested();
+      return;
+    }
     this.changed();
     this.count();
+  }
+  pay() {
+    for (const [n, s] of this.owed.splice(0)) {
+      const p = this.cache.get(n);
+      if (!p) continue;
+      const g = p.cv.getContext("2d", { alpha: false });
+      g.setTransform(p.scale, 0, 0, p.scale, 0, 0);
+      pen(g);
+      whole(g, s);
+    }
+  }
+  /** The next letter often starts right after the last one: what can wait, waits until the pen rests. */
+  rested() {
+    window.clearTimeout(this.chores);
+    this.chores = window.setTimeout(() => {
+      if (this.id !== null || performance.now() - this.lastPen < 220) {
+        this.rested();
+        return;
+      }
+      this.pay();
+      this.changed();
+      this.count();
+      if (this.late) {
+        this.late = false;
+        this.look();
+      }
+    }, 240);
   }
   drag(e) {
     const h = this.hands.get(e.pointerId), dx = e.clientX - h.x, dy = e.clientY - h.y, t = performance.now(), two = [...this.hands.values()];
@@ -1728,6 +1776,7 @@ var PenView = class extends import_obsidian2.TextFileView {
       `Pictures in a second: ${this.gaps.length ? Math.round(1e3 / Number(q(this.gaps, 0.5))) : "-"}`,
       `Line ahead: ${this.lead} ms`,
       `Late frames: ${this.slow} of ${this.frames}`,
+      `Late starts of a line: ${this.lateStart} of ${this.begin.length}`,
       `Late by width: ${Object.entries(this.byWidth).map(([w, [a, b]]) => `${w}: ${a}/${b}`).join(", ") || "-"}`,
       `Hand touches ignored: ${this.palms}`,
       `Strokes broken off: ${this.cut}`,
@@ -1749,6 +1798,8 @@ var PenView = class extends import_obsidian2.TextFileView {
       this.rate = [];
       this.gaps = [];
       this.byWidth = {};
+      this.begin = [];
+      this.lateStart = 0;
       this.slow = this.frames = this.palms = this.cut = 0;
       this.count();
     };
