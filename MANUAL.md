@@ -101,7 +101,7 @@ Base Desk is AGPL-3.0 (see `LICENSE`), because it contains:
 
 The dictionary is Wordset, CC BY-SA 4.0: https://github.com/wordset/wordset-dictionary. It is downloaded from there and is not part of this plugin. The licence texts are in `licenses`.
 
-The five plugins in `engines` are the authors' own release files, unchanged. Their full source is at the links above. Base Desk's own source is in `src` (in the download: `source/src`). To build it: `npm ci`, then `npm run build`.
+The five plugins in `engines` are the authors' own release files, unchanged except two: GSync (faster, big files in pieces, see `licenses/GSync-MIT.txt`) and one message text in FineNotes. Their full source is at the links above. Base Desk's own source is in `src` (in the download: `source/src`). To build it: `npm ci`, then `npm run build`.
 
 Base Desk is not made or endorsed by Obsidian or by the authors of these plugins. Please report problems with Base Desk here, not to them.
 

@@ -91,7 +91,11 @@ export class Store {
   /** Side papers of this page that were saved as documents. */
   papersOf(f: TFile) { return this.app.vault.getMarkdownFiles().filter((x) => { const m = this.fm(x); return !!m.sidePaper && !!m.beside && this.resolve(String(m.beside).replace(/^\[\[|\]\]$/g, "").split(/[#|]/)[0], x.path)?.path === f.path; }); }
   /** The folder a thing stands in on the shelf. */
-  shelfDir(f: TFile) { const p = (this.ownDir(f)?.parent ?? f.parent)?.path ?? ""; return p === "/" ? "" : p; }
+  shelfDir(f: TFile) {
+    let at = f.parent; // a PDF or picture inside a notebook's own folder stands where the notebook stands
+    for (let d = f.parent; d && !d.isRoot(); d = d.parent) if (["notebook", "page", "ink"].some((k) => this.app.vault.getFileByPath(`${d!.path}/${d!.name}.${k}.md`))) at = d.parent;
+    const p = at?.path ?? ""; return p === "/" ? "" : p;
+  }
   /** The page that holds the side notes of a file. */
   sideOf(f: TFile) {
     const dir = this.root() + "/Side notes/";
@@ -478,7 +482,7 @@ export class Store {
     if (side) { out.push(side.path); for (const e of this.app.metadataCache.getFileCache(side)?.embeds ?? []) { const x = this.resolve(e.link, side.path); if (x && !out.includes(x.path)) out.push(x.path); } }
     if (f.extension === "pdf") {
       const under = (d: TFolder) => { for (const c of d.children) if (c instanceof TFile) { if (!out.includes(c.path)) out.push(c.path); } else if (c instanceof TFolder) under(c); };
-      const twin = this.twinOf(f), dirs = [twin && this.kept(twin.path) ? twin.parent : null];
+      const twin = this.twinOf(f), dirs = [twin && (this.kept(twin.path) || this.ownDir(twin)) ? twin.parent : null];
       for (const x of this.app.vault.getMarkdownFiles()) if (x.path.startsWith(this.keptDir() + "/")) { const l = /\[\[([^\]|#]+)/.exec(String(this.fm(x).beside ?? ""))?.[1]; if (l && this.app.metadataCache.getFirstLinkpathDest(l, x.path)?.path === f.path) dirs.push(x.parent); }
       for (const d of dirs) if (d && d.path !== this.keptDir()) under(d);
       return out;
@@ -492,7 +496,7 @@ export class Store {
   }
 
   async trash(f: TFile) {
-    const own = this.ownDir(f), fs = this.app.vault.adapter, base = `${this.bin}/${moment().format("YYYYMMDD-HHmmss-SSS")}`;
+    const twin = f.extension === "pdf" ? this.twinOf(f) : null, own = this.ownDir(f) ?? (twin && this.ownDir(twin)), fs = this.app.vault.adapter, base = `${this.bin}/${moment().format("YYYYMMDD-HHmmss-SSS")}`;
     for (const path of await this.withPages(f)) {
       const to = `${base}/${path}`;
       const parts = to.split("/").slice(0, -1);

@@ -368,7 +368,7 @@ export class DeskView extends ItemView {
     this.pickFolder("Move to which folder?", "", (d) => this.run(async () => {
       const moved: [string, string][] = [];
       for (const f of files) {
-        const what = this.store.ownDir(f) ?? f, to = normalizePath(d ? `${d}/${what.name}` : what.name); // a notebook goes with its own folder
+        const book = f.extension === "pdf" && this.store.twinOf(f), own = book && this.store.ownDir(book), what = this.store.ownDir(f) ?? (own && f.path.startsWith(own.path + "/") ? own : f), to = normalizePath(d ? `${d}/${what.name}` : what.name); // a notebook goes with its own folder
         if (to === what.path) continue;
         if (this.app.vault.getAbstractFileByPath(to)) throw new Error(`There is already a "${this.name(f)}" in ${d || "the top level"}.`);
         const from = what.path; await this.app.fileManager.renameFile(what, to); moved.push([to, from]);

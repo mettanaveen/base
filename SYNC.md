@@ -53,7 +53,9 @@ If you also want the same plugins and settings everywhere, turn on the four swit
 | Signed out about every 7 days | In [Google Cloud](https://console.cloud.google.com/auth/audience) set the project to **In production**, then sign in again |
 | Lost the Client secret | Add a new secret to the same client. The Client ID stays the same |
 | A file named "(conflict …)" | Two devices changed it. Open both, keep what you need, delete the other |
-| A big file is missing | Raise **Max file size** in GSync. Keep it at 25 MB or more |
+| A book says **This PDF is not on this device yet** | Update Base Desk on **every** device. Tap **Sync now** on the device where the book opens and wait until it is done, then on the others |
+| Sync is slow or stops | Update Base Desk. The first sync takes longest; keep Obsidian open and the screen on |
+| A separate GSync plugin is installed | Turn it off in **Community plugins**, so the faster one inside Base Desk is used. Your settings stay |
 
 **On Windows, let it check itself.** Open PowerShell and paste:
 

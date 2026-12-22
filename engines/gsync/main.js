@@ -309,11 +309,15 @@ async function uploadChunks(req, size, chunks, target, onProgress, chunkSize = t
 var API2 = "https://www.googleapis.com/drive/v3";
 var UPLOAD = "https://www.googleapis.com/upload/drive/v3";
 var FOLDER_MIME = "application/vnd.google-apps.folder";
-var LIST_CONCURRENCY = 4;
+var LIST_CONCURRENCY = 8;
 function q(s) {
   return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 var sleep = (ms) => new Promise((r) => window.setTimeout(r, ms));
+function inTime(p, ms) {
+  let t;
+  return Promise.race([p, new Promise((_, no) => { t = window.setTimeout(() => no(new Error("The connection took too long; retry sync")), ms); })]).finally(() => window.clearTimeout(t));
+}
 var SHARED_DRIVES = "shared drives";
 var SHORTCUT_MIME = "application/vnd.google-apps.shortcut";
 function folderIdFromSpec(spec) {
@@ -351,16 +355,25 @@ var DriveClient = class {
     var _a;
     url = withAllDrives(url);
     for (let attempt = 0; ; attempt++) {
-      const token = await this.getToken();
-      const r = await (0, import_obsidian2.requestUrl)({
-        url,
-        method: (_a = opts.method) != null ? _a : "GET",
-        body: opts.body,
-        contentType: opts.contentType,
-        headers: { ...opts.headers, Authorization: `Bearer ${token}` },
-        throw: false
-      });
-      if ((r.status === 429 || r.status >= 500) && opts.retry !== false && attempt < 4) {
+      // Base Desk: a lost connection or a request that hangs is tried again. Never for a POST, which could make a file twice.
+      const again = opts.retry !== false && attempt < 4 && (!opts.method || opts.method === "GET" || opts.method === "PATCH");
+      let r;
+      try {
+        const token = await this.getToken();
+        r = await inTime((0, import_obsidian2.requestUrl)({
+          url,
+          method: (_a = opts.method) != null ? _a : "GET",
+          body: opts.body,
+          contentType: opts.contentType,
+          headers: { ...opts.headers, Authorization: `Bearer ${token}` },
+          throw: false
+        }), opts.body && typeof opts.body !== "string" ? 3e5 : 12e4);
+      } catch (e) {
+        if (!again || /^(Google rejected|Not signed in|Token refresh failed)/.test(String(e && e.message))) throw e;
+        await sleep(1e3 * 2 ** attempt);
+        continue;
+      }
+      if ((r.status === 429 || r.status >= 500 || r.status === 403 && /ateLimitExceeded/.test(r.text)) && opts.retry !== false && attempt < 4) {
         await sleep(1e3 * 2 ** attempt);
         continue;
       }
@@ -1230,7 +1243,7 @@ var DEFAULT_SETTINGS = {
   syncOnStartup: true,
   propagateDeletes: true,
   excludes: "# One rule per line. Hidden files/folders and the vault config folder are always skipped.\n# Examples:  node_modules/   /Templates/   *.tmp   desktop.ini\ndesktop.ini\nThumbs.db\n",
-  maxFileSizeMB: 25,
+  maxFileSizeMB: 1000,
   transferChunkSizeMiB: DEFAULT_TRANSFER_CHUNK_MIB,
   pairs: [],
   configSync: { ...DEFAULT_CONFIG_SYNC }
@@ -1385,7 +1398,7 @@ var GSyncSettingTab = class extends import_obsidian3.PluginSettingTab {
         await this.plugin.saveAll();
       })
     );
-    new import_obsidian3.Setting(containerEl).setName("Max file size (MB)").setDesc("Larger files are skipped (listed in the sync notice). Keeps phones from running out of memory. 0 = no limit.").addText(
+    new import_obsidian3.Setting(containerEl).setName("Max file size (MB)").setDesc("Larger files are skipped (listed in the sync notice). Large files go in pieces of 4 MB. 0 = no limit.").addText(
       (t) => t.setValue(String(s.maxFileSizeMB)).onChange(async (v) => {
         s.maxFileSizeMB = Math.max(0, parseInt(v, 10) || 0);
         await this.plugin.saveAll();
@@ -1588,7 +1601,7 @@ var AndroidFiles = class {
     const parts = path.split("/");
     for (let i = 1; i <= parts.length; i++) {
       const prefix = parts.slice(0, i).join("/");
-      if (!await this.adapter.exists(prefix)) await this.adapter.mkdir(prefix);
+      if (!await this.adapter.exists(prefix)) await this.adapter.mkdir(prefix).catch(async (e) => { if (!await this.adapter.exists(prefix)) throw e; });
     }
   }
   async checkedCopy(source, target) {
@@ -1978,6 +1991,7 @@ function isExcluded(path, rules, configDir) {
   if (configDir && (path === configDir || path.startsWith(configDir + "/"))) return true;
   const segments = path.split("/");
   if (segments.some((seg) => seg.startsWith("."))) return true;
+  if (/^(base-desk[-\d. ]*|base-main)$/i.test(segments[0]) && (segments.length > 1 || !/\.\w+$/.test(path))) return true; // Base Desk: an unpacked copy of the plugin is not a note
   return rules.some((r) => {
     if (r.startsWith("*.")) return path.toLowerCase().endsWith(r.slice(1).toLowerCase());
     const anchored = r.replace(/^\/+|\/+$/g, "");
@@ -2019,7 +2033,10 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
   const maxBytes = Math.max(0, settings.maxFileSizeMB) * 1024 * 1024;
   const rules = parseExcludes(settings.excludes);
   const configDir = vault.configDir;
-  const android = import_obsidian4.Platform.isAndroidApp ? new AndroidFiles(vault.adapter, configDir) : null;
+  // Base Desk: large files go in pieces on every device, not only on Android.
+  const android = new AndroidFiles(vault.adapter, configDir);
+  const inPieces = (...sizes) => import_obsidian4.Platform.isAndroidApp || sizes.some((n) => Number(n) >= 8 * 1024 * 1024);
+  const pieceBytes = () => import_obsidian4.Platform.isAndroidApp ? transferChunkBytes(settings.transferChunkSizeMiB) : 4 * 1024 * 1024;
   if (android) res.warnings.push(...await android.recover());
   const rootId = await drive.ensureFolderPath(scope.remotePath);
   const listed = await drive.listTree(rootId, {
@@ -2042,7 +2059,12 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
     if (!st) return;
     state[path] = { remoteId: r.id, remoteRev: rev2(r), localMtime: st.mtime, localSize: st.size };
   };
-  const ensureRemoteParent = async (path) => {
+  // Base Desk: several small files travel at once, but folders are made one after another, so none is made twice.
+  const inTurn = (fn) => {
+    let last = Promise.resolve();
+    return (x) => { const p = last.then(() => fn(x)); last = p.catch(() => void 0); return p; };
+  };
+  const ensureRemoteParent = inTurn(async (path) => {
     const parts = toRemote(path).split("/").slice(0, -1);
     let cur = prefix;
     let parentId = tree.folders.get(prefix);
@@ -2056,15 +2078,15 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
       parentId = id;
     }
     return parentId;
-  };
-  const ensureLocalParent = async (path) => {
+  });
+  const ensureLocalParent = inTurn(async (path) => {
     const parts = path.split("/").slice(0, -1);
     let cur = "";
     for (const p of parts) {
       cur = cur ? `${cur}/${p}` : p;
       if (!vault.getAbstractFileByPath(cur)) await vault.createFolder(cur);
     }
-  };
+  });
   const writeLocal = async (path, data) => {
     const existing = vault.getAbstractFileByPath(path);
     if (existing instanceof import_obsidian4.TFile) await vault.modifyBinary(existing, data);
@@ -2085,11 +2107,11 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
     return drive.downloadChunks(remote2, (bytes, total) => {
       var _a3;
       return (_a3 = hooks.transfer) == null ? void 0 : _a3.call(hooks, { phase: "download", path, bytes, total });
-    }, transferChunkBytes(settings.transferChunkSizeMiB));
+    }, pieceBytes());
   };
   const downloadLocal = async (path, remote2) => {
     var _a2, _b, _c;
-    if (!android) {
+    if (!inPieces(remote2.size)) {
       (_a2 = hooks.transfer) == null ? void 0 : _a2.call(hooks, { phase: "download", path });
       const data = await drive.download(remote2.id);
       (_b = hooks.transfer) == null ? void 0 : _b.call(hooks, { phase: "install", path });
@@ -2107,7 +2129,7 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
   const uploadLocal = async (path, remoteId) => {
     var _a2;
     if (scope.readOnly) throw new Error("Read-only folder: uploads are not allowed");
-    if (!android) {
+    if (!inPieces((await vault.adapter.stat(path) || {}).size)) {
       (_a2 = hooks.transfer) == null ? void 0 : _a2.call(hooks, { phase: "upload", path });
       const file = vault.getAbstractFileByPath(path);
       if (!(file instanceof import_obsidian4.TFile)) throw new Error("Local file missing");
@@ -2121,7 +2143,7 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
       parentId: await ensureRemoteParent(path)
     };
     await android.assertUnchanged(path, expected);
-    const chunkSize = transferChunkBytes(settings.transferChunkSizeMiB);
+    const chunkSize = pieceBytes();
     const uploaded = await drive.uploadChunks(
       expected.size,
       android.readChunks(path, chunkSize),
@@ -2221,7 +2243,7 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
         return;
       }
     }
-    if (android) {
+    if (inPieces(expected.size, r.size)) {
       const staged = await android.stage(downloading(path, r), () => downloading(path, r));
       try {
         if (equal === void 0) {
@@ -2271,39 +2293,48 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
     res.conflicts.push(path);
   };
   const paths = Array.from(/* @__PURE__ */ new Set([...local.keys(), ...[...remote.keys()].filter(inScope), ...Object.keys(state).filter(inScope)])).sort();
+  // Base Desk: notes first, big books last, so a slow book never holds up the notes.
+  const weight = (p) => Math.max(local.has(p) ? local.get(p).stat.size : 0, remote.has(p) ? Number(remote.get(p).size) || 0 : 0);
+  const heavy = new Map(paths.map((p) => [p, weight(p)]));
+  paths.sort((a, b) => heavy.get(a) - heavy.get(b));
   const work = () => res.uploaded + res.downloaded + res.deletedLocal + res.deletedRemote + res.conflicts.length;
   let lastCheckpointWork = 0;
   let lastCheckpointAt = Date.now();
-  let done = 0;
-  for (const path of paths) {
+  let done = 0, saving = false;
+  const one = async (path) => {
     done++;
     hooks.progress(done - 1, paths.length, work());
-    if (work() - lastCheckpointWork >= 10 || work() > lastCheckpointWork && Date.now() - lastCheckpointAt > 5e3) {
-      await hooks.checkpoint();
-      lastCheckpointWork = work();
-      lastCheckpointAt = Date.now();
+    if (!saving && (work() - lastCheckpointWork >= 25 || work() > lastCheckpointWork && Date.now() - lastCheckpointAt > 5e3)) {
+      saving = true;
+      try {
+        await hooks.checkpoint();
+        lastCheckpointWork = work();
+        lastCheckpointAt = Date.now();
+      } finally {
+        saving = false;
+      }
     }
-    if (isExcluded(path, rules, configDir)) continue;
+    if (isExcluded(path, rules, configDir)) return;
     if (android == null ? void 0 : android.blockedPaths.has(path)) {
       res.errors.push(`${path}: interrupted transfer needs recovery before syncing`);
-      continue;
+      return;
     }
     try {
       const l = local.get(path);
       const r = remote.get(path);
       if (maxBytes > 0 && (l && l.stat.size > maxBytes || r && Number((_a = r.size) != null ? _a : 0) > maxBytes)) {
         res.skipped.push(path);
-        continue;
+        return;
       }
       const s = state[path];
       if (scope.readOnly) {
         await syncReadOnly(path, l, r, s);
-        continue;
+        return;
       }
       if (l && r) {
         if (!s) {
           await resolveBothChanged(path, l, r);
-          continue;
+          return;
         }
         const lChanged = localChangedSince(l, s);
         const rChanged = rev2(r) !== s.remoteRev || r.id !== s.remoteId;
@@ -2343,7 +2374,12 @@ async function runSync(app, drive, settings, state, hooks, scope = { localPrefix
     } catch (e) {
       res.errors.push(`${path}: ${e.message}`);
     }
-  }
+  };
+  const light = paths.filter((p) => heavy.get(p) < 2 * 1024 * 1024);
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    for (let p; (p = light.shift()) !== void 0; ) await one(p);
+  }));
+  for (const p of paths) if (heavy.get(p) >= 2 * 1024 * 1024) await one(p);
   hooks.progress(paths.length, paths.length, work());
   return res;
 }
@@ -2477,6 +2513,10 @@ var GSyncPlugin = class extends import_obsidian5.Plugin {
     const data = (_a = await this.loadData()) != null ? _a : {};
     this.settings = { ...DEFAULT_SETTINGS, ...(_b = data.settings) != null ? _b : {} };
     this.settings.configSync = { ...DEFAULT_CONFIG_SYNC, ...(_d = (_c = data.settings) == null ? void 0 : _c.configSync) != null ? _d : {} };
+    if (!this.settings.bigFiles) { // Base Desk: 25 MB, the old default, left books out without a word
+      if (this.settings.maxFileSizeMB === 25) this.settings.maxFileSizeMB = 1000;
+      this.settings.bigFiles = true;
+    }
     this.settings.pairs = ((_e = this.settings.pairs) != null ? _e : []).map((p) => ({ ...p }));
     this.pairStates = (_f = data.pairStates) != null ? _f : {};
     this.configState = (_g = data.configState) != null ? _g : {};
@@ -2502,7 +2542,10 @@ var GSyncPlugin = class extends import_obsidian5.Plugin {
       void this.finishSignIn(params);
     });
     this.app.workspace.onLayoutReady(() => {
-      if (this.interruptedLastTime) {
+      const key = "base-desk-sync-broke", broke = this.interruptedLastTime ? (Number(this.app.loadLocalStorage(key)) || 0) + 1 : 0;
+      this.app.saveLocalStorage(key, broke ? String(broke) : null);
+      if (broke > 3) { // Base Desk: go on by itself, unless it keeps ending badly
+        this.app.saveLocalStorage(key, null);
         new import_obsidian5.Notice("GSync: the last sync didn't finish (Obsidian closed or crashed). Auto-sync on startup was skipped. Progress was saved, so tap Sync now to resume.", 15e3);
         return;
       }
@@ -2511,6 +2554,21 @@ var GSyncPlugin = class extends import_obsidian5.Plugin {
       }
     });
     this.scheduleAutoSync();
+    // Base Desk: also when you come back to the app, and a minute after your last change.
+    const auto = () => this.settings.autoSyncMinutes > 0 && this.settings.refreshToken && navigator.onLine !== false;
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (!document.hidden && auto() && Date.now() - (this.lastEnd || 0) > 6e4) window.setTimeout(() => void this.sync(true), 1500);
+    });
+    this.app.workspace.onLayoutReady(() => {
+      let wait = 0;
+      this.register(() => window.clearTimeout(wait));
+      const changed = () => {
+        if (this.syncing || !auto()) return;
+        window.clearTimeout(wait);
+        wait = window.setTimeout(() => void this.sync(true), 6e4);
+      };
+      for (const e of ["create", "modify", "delete", "rename"]) this.registerEvent(this.app.vault.on(e, changed));
+    });
   }
   async saveAll() {
     await this.saveData({
@@ -2618,7 +2676,7 @@ var GSyncPlugin = class extends import_obsidian5.Plugin {
     const text = this.activeProgress.text();
     this.setStatus(text.replace(/\n/g, " \xB7 "));
     if (this.progressNotice) this.progressNotice.setMessage(text);
-    else if (showNotice && import_obsidian5.Platform.isMobile) this.showSyncProgress();
+    else if (showNotice && !this.byItself && import_obsidian5.Platform.isMobile) this.showSyncProgress();
   }
   /** Problems with the folder pairs, by pair id. A bad pair is skipped; the rest still sync. */
   validatePairs() {
@@ -2756,6 +2814,7 @@ var GSyncPlugin = class extends import_obsidian5.Plugin {
       return;
     }
     this.syncing = true;
+    this.byItself = quiet; // Base Desk: a sync that starts by itself stays silent unless something went wrong
     this.syncInProgress = true;
     this.interruptedLastTime = false;
     await this.saveAll();
@@ -2775,12 +2834,14 @@ var GSyncPlugin = class extends import_obsidian5.Plugin {
       if (r.conflicts.length) parts.push(`\u26A0 ${r.conflicts.length} conflict(s)`);
       const summary = parts.length ? parts.join(" ") : "up to date";
       this.setStatus(`GSync: ${(/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} ${allErrors.length ? "\u26A0" : "\u2713"}`);
-      if (!quiet || parts.length || allErrors.length) new import_obsidian5.Notice(`GSync: ${summary}`);
+      if (!quiet) new import_obsidian5.Notice(`GSync: ${summary}`);
       if (r.conflicts.length) {
         new import_obsidian5.Notice(`Both sides changed; Drive's version saved as a "(conflict \u2026)" copy:
 ${r.conflicts.slice(0, 5).join("\n")}`, 15e3);
       }
-      if (allErrors.length) {
+      const sameTrouble = quiet && allErrors[0] === this.toldOf;
+      this.toldOf = allErrors[0];
+      if (allErrors.length && !sameTrouble) {
         console.error("[gsync] errors", allErrors);
         new import_obsidian5.Notice(`${allErrors.length} file(s) failed to sync. First: ${allErrors[0]}`, 15e3);
       }
@@ -2809,7 +2870,7 @@ ${r.readOnlyKept.slice(0, 5).join("\n")}`, 15e3);
       if (r.needsRestart) {
         new import_obsidian5.Notice("GSync: settings or plugins arrived from another device. Restart Obsidian to apply them.", 0);
       }
-      if (r.skipped.length) {
+      if (r.skipped.length && !quiet) {
         new import_obsidian5.Notice(`Skipped ${r.skipped.length} file(s) over ${s.maxFileSizeMB} MB:
 ${r.skipped.slice(0, 5).join("\n")}`, 15e3);
       }
@@ -2817,8 +2878,10 @@ ${r.skipped.slice(0, 5).join("\n")}`, 15e3);
     } catch (e) {
       this.setStatus("GSync: error");
       console.error("[gsync]", e);
-      new import_obsidian5.Notice(`GSync failed: ${e.message}`, 15e3);
+      if (!quiet || this.toldOf !== e.message) new import_obsidian5.Notice(`GSync failed: ${e.message}`, 15e3);
+      this.toldOf = e.message;
     } finally {
+      this.lastEnd = Date.now();
       (_c = this.progressNotice) == null ? void 0 : _c.hide();
       this.progressNotice = null;
       this.activeProgress = null;
