@@ -57,7 +57,7 @@ First try **All tools, Check sync**. It shows what is missing and why, and lets 
 | Still empty | Check the Google account. Then **Reset sync state** in GSync and **Sync now**. This deletes nothing |
 | `redirect_uri_mismatch` | The address in part 1 must match exactly, and the type must be Web application |
 | `Drive API 403` | Enable the Google Drive API (part 1, step 4) |
-| Signed out about every 7 days | In [Google Cloud](https://console.cloud.google.com/auth/audience) set the project to **In production**, then sign in again |
+| Signed out about every 7 days | See **Stay signed in** below |
 | Lost the Client secret | Add a new secret to the same client. The Client ID stays the same |
 | A file named "(conflict …)" | Two devices changed it. Open both, keep what you need, delete the other |
 | A book says **This PDF is not on this device yet** | Update Base Desk on **every** device. Tap **Sync now** on the device where the book opens and wait until it is done, then on the others |
@@ -75,3 +75,14 @@ It shows the notes folders in your Drive, how many files each has, and which one
 ## Working with someone else
 
 They use their own vault, their own Google account and their own key. Never give them yours: it can open your notes.
+
+## Stay signed in
+
+Google ends a sign-in after 7 days while your project is on **Testing**. Once, on any device:
+
+1. Open [Google Cloud, Audience](https://console.cloud.google.com/auth/audience) and choose your project.
+2. Press **Publish app**, then **Confirm**. It now says **In production**. You do not have to send anything to Google for checking when only you use it.
+3. On one device: **Settings, GSync**, sign out and sign in again. Google shows "Google hasn't verified this app": tap **Advanced**, then **Go to (your project)**. It is your own project.
+4. On that device: **All tools, Set up another device, Make the setup text**. Paste it on your other devices.
+
+Step 3 is needed because a sign-in made before publishing still ends after its 7 days. After that you sign in again only if you remove the access, or leave it unused for about 6 months.

@@ -1,3 +1,4 @@
+import { within } from "./late";
 import { App, requestUrl } from "obsidian";
 import { wav } from "./live";
 
@@ -54,10 +55,11 @@ export class AI {
     const name = this.provider(id).name;
     let r;
     try {
-      r = await requestUrl({ url: this.base(id) + path, method: body || raw ? "POST" : "GET", throw: false,
-        headers: this.headers(id), contentType: raw?.type ?? "application/json", body: raw?.data ?? (body ? JSON.stringify(body) : undefined) });
+      const most = raw ? 600 : body ? 240 : 30; 
+      r = await within(requestUrl({ url: this.base(id) + path, method: body || raw ? "POST" : "GET", throw: false,
+        headers: this.headers(id), contentType: raw?.type ?? "application/json", body: raw?.data ?? (body ? JSON.stringify(body) : undefined) }), most, `${name} did not answer in time. Try again.`);
     } catch (e) {
-      if (/key|address/.test((e as Error).message)) throw e;
+      if (/key|address|in time/.test((e as Error).message)) throw e;
       throw new Error(`Couldn't reach ${name}. Check the internet connection.`);
     }
     let j: any = null;

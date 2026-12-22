@@ -1,3 +1,4 @@
+import { within } from "./late";
 import ICAL from "ical.js";
 import { Notice, TFile, moment, requestUrl } from "obsidian";
 import type BaseDesk from "./main";
@@ -38,7 +39,7 @@ export class Calendars {
   private pass() { try { return this.p.app.secretStorage.getSecret(SECRET) ?? ""; } catch { return ""; } }
   private async dav(method: string, url: string, body = "", head: Record<string, string> = {}, user = this.set.apple?.user ?? "", pass = this.pass()) {
     const auth = btoa(String.fromCharCode(...new TextEncoder().encode(`${user}:${pass}`)));
-    const r = await requestUrl({ url, method, body: body || undefined, headers: { Authorization: "Basic " + auth, "Content-Type": body.startsWith("BEGIN") ? "text/calendar; charset=utf-8" : "application/xml; charset=utf-8", ...head }, throw: false });
+    const r = await within(requestUrl({ url, method, body: body || undefined, headers: { Authorization: "Basic " + auth, "Content-Type": body.startsWith("BEGIN") ? "text/calendar; charset=utf-8" : "application/xml; charset=utf-8", ...head }, throw: false }), 45, "The calendar did not answer in time.");
     if (r.status === 401 || r.status === 403) throw new Error("The calendar did not accept this name and password. Apple needs an app-specific password, not your normal one.");
     return r;
   }
@@ -69,7 +70,7 @@ export class Calendars {
     const text = await this.fetch(url), name = /^X-WR-CALNAME[^:]*:(.*)$/m.exec(text)?.[1]?.trim() || new URL(url).hostname; await this.keep({ links: [...this.set.links.filter((l) => l.url !== url), { url, name }] }); await this.pull(); return name;
   }
   async dropLink(url: string) { await this.keep({ links: this.set.links.filter((l) => l.url !== url) }); await this.pull(); }
-  private async fetch(url: string) { const r = await requestUrl({ url, throw: false }); if (r.status >= 400 || !/BEGIN:VCALENDAR/.test(r.text)) throw new Error("That link is not a calendar" + (r.status >= 400 ? ` (${r.status}).` : ".")); return r.text; }
+  private async fetch(url: string) { const r = await within(requestUrl({ url, throw: false }), 45, "The calendar did not answer in time."); if (r.status >= 400 || !/BEGIN:VCALENDAR/.test(r.text)) throw new Error("That link is not a calendar" + (r.status >= 400 ? ` (${r.status}).` : ".")); return r.text; }
 
   /** Events from one month back to a year ahead, repeats laid out. */
   static read(text: string, from: string, tag: string): CalEvent[] {

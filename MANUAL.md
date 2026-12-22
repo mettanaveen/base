@@ -111,5 +111,5 @@ Base Desk is not made or endorsed by Obsidian or by the authors of these plugins
 - **Related pages**: the two rings at the foot of a page (on a phone also under More). It lists pages from other areas that share uncommon words with this one, and says which. Nothing is linked until you tap the link. It works on your device, without AI.
 - It reads typed words, titles and side notes. It does not read the printed text inside a PDF, or handwriting that was not turned into text. **Not related** is remembered on that device only.
 - The order of your areas is in `Base/Areas.md`; links are in the page's `related` property. A PDF is never changed: its link is kept in its hidden page.
-- A PDF opens on the page where you stopped, and Library shows how far you are (`3 / 157 · 1%`). This is kept on each device.
+- A PDF opens on the page where you stopped, and Library shows how far you are (`3 / 157 · 1%`). It goes along to your other devices when you sync.
 - **Lasso** on the meeting page: draw around your writing, then drag it, copy it or delete it.

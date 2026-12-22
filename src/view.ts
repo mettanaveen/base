@@ -501,7 +501,8 @@ export class DeskView extends ItemView {
   /** Files from a dialog, the clipboard, or dropped here. */
   bringIn(list: File[], project: TFile | null) {
     this.run(async () => {
-      for (const x of list) {
+      const lost: string[] = []; let came = 0;
+      for (const x of list) try {
         const dot = x.name.lastIndexOf("."), ext = dot > 0 ? x.name.slice(dot + 1).toLowerCase() : "txt";
         const base = (dot > 0 ? x.name.slice(0, dot) : x.name).replace(/[\\/:*?"<>|#^[\]]/g, " ").trim() || "File";
         const f = await this.app.vault.createBinary(await this.store.free(this.store.root() + (project ? "/Files" : "/Inbox"), base, ext), await x.arrayBuffer());
@@ -511,8 +512,10 @@ export class DeskView extends ItemView {
         }
         if (READS.includes(ext)) { try { const n = await bring(this.plugin, f, project); if (list.length === 1) void this.plugin.open(n); } catch (e) { new Notice(`"${x.name}" is kept, but could not be read: ${(e as Error).message}`, 9000); } }
         if (project) await this.store.attach(project, f);
-      }
-      if (list.length) new Notice(`${list.length === 1 ? `"${list[0].name}" is` : list.length + " files are"} in ${project ? this.name(project) : "Inbox"}.`);
+        came++;
+      } catch (e) { console.error("Base Desk: import", x.name, e); lost.push(`${x.name}: ${(e as Error).message}`); } // the others still come in
+      if (came) new Notice(`${came === 1 ? (list.length === 1 ? `"${list[0].name}" is` : "1 file is") : came + " files are"} in ${project ? this.name(project) : "Inbox"}.`);
+      if (lost.length) new Notice(`Not brought in:\n${lost.slice(0, 8).join("\n")}${lost.length > 8 ? `\nand ${lost.length - 8} more` : ""}`, 0);
     });
   }
   askPlan() { new PlanSheet(this.plugin, (f) => { this.go("projects", f.path); }).open(); }

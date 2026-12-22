@@ -123,7 +123,7 @@ export default class BaseDesk extends Plugin {
     this.addCommand({ id: "open", name: "Open Desk", callback: () => void this.openDesk() });
     // obsidian://base-desk?text=… lets Shortcuts and Siri drop words in the Inbox. It can only add.
     this.registerObsidianProtocolHandler("base-desk", (q) => {
-      const text = String(q.text ?? "").trim().slice(0, 20000);
+      const text = String(q.text ?? "").trim();
       if (text) void this.store.thought(text, null).then(() => new Notice("Kept in Inbox.")); else void this.openDesk().then(() => this.eachDesk((v) => v.memo()));
     });
     this.addCommand({ id: "ask", name: "Ask AI", callback: () => void this.openChat() });
@@ -164,7 +164,8 @@ export default class BaseDesk extends Plugin {
       // Bookmarks and hidden folders from the other devices.
       const others = debounce(() => void this.shared.load(), 1500, true), heard = (f: { path: string }) => { if (this.shared.isOurs(f.path)) others(); };
       window.setTimeout(() => void this.shared.load(), 5000); this.registerEvent(this.app.vault.on("create", heard)); this.registerEvent(this.app.vault.on("modify", heard)); this.register(() => this.shared.stop());
-      this.registerDomEvent(document, "visibilitychange", () => { if (!document.hidden) others(); });
+      this.registerDomEvent(document, "visibilitychange", () => { if (document.hidden) this.shared.note(0); else others(); });
+      this.registerInterval(window.setInterval(() => this.shared.note(0), 120000)); // where you are reading
       for (const ms of [6000, 100000]) window.setTimeout(() => { if (!this.gone) void rescue(this).catch((e) => console.error("Base Desk: rescue", e)); }, ms);
       this.registerEvent((this.app.workspace as any).on("base-desk:signed-out", () => { const n = new Notice("Google signed this device out, so nothing is synced. ", 0); n.messageEl.createEl("button", { cls: "bd-notice-button", text: "Put it right" }).onclick = () => { n.hide(); new SyncSheet(this).open(); }; }));
       window.setTimeout(() => void look(this), 20000); this.registerDomEvent(document, "visibilitychange", () => { if (!document.hidden) void look(this); });

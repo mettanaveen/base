@@ -1,3 +1,4 @@
+import { within } from "./late";
 import { Modal, Notice, normalizePath, requestUrl } from "obsidian";
 import type BaseDesk from "./main";
 import { unzip } from "./bring";
@@ -52,11 +53,13 @@ export class UpdateSheet extends Modal {
     const out = {} as Parts; for (const n of NAMES) { const f = files.find((x) => x.name === n); if (!f) throw new Error("Choose the zip, or main.js, styles.css and manifest.json together."); out[n] = await f.arrayBuffer(); } return out;
   }
   private async fromWeb(say: (t: string) => void): Promise<Parts | null> {
-    say("Looking on GitHub…"); const now = "?t=" + Date.now(), r = await requestUrl({ url: `${FROM}/manifest.json${now}`, throw: false });
+    say("Looking on GitHub…"); const now = "?t=" + Date.now(), r = await within(requestUrl({ url: `${FROM}/manifest.json${now}`, throw: false }), 30, "GitHub did not answer. Check the internet connection and try again.");
     if (r.status === 404) throw new Error("There is no download on GitHub yet."); if (r.status !== 200) throw new Error("GitHub did not answer. Try again later.");
     const v = String(JSON.parse(r.text).version ?? "");
     if (!newer(v, this.p.manifest.version)) { say(`You have the newest version. GitHub has ${v}.`); return null; }
-    say(`Downloading ${v}…`); return this.fromZip((await requestUrl(`${FROM}/base-desk.zip${now}`)).arrayBuffer);
+    const get = async () => { const z = await within(requestUrl(`${FROM}/base-desk.zip?t=${Date.now()}`), 150, "The download stopped halfway. Nothing was changed. Try again."); return this.fromZip(z.arrayBuffer); };
+    say(`Downloading ${v}, about 8 MB…`); try { return await get(); } catch { say("The download stopped halfway. Trying once more…"); }
+    try { return await get(); } catch (e) { throw new Error(`The download did not arrive whole. Nothing was changed. Try again on another connection. (${(e as Error).message})`); }
   }
   /** The old files come back if anything goes wrong while writing. */
   private async put(got: Parts, say: (t: string) => void): Promise<string> {

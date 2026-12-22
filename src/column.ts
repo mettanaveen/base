@@ -752,6 +752,8 @@ function keepPlace(app: App, path: string, at: number, of: number) {
   const all = readTo(app), had = all[path]; if (had?.[0] === at && had[1] === of) return;
   delete all[path]; all[path] = [at, of]; app.saveLocalStorage(PLACE, Object.fromEntries(Object.entries(all).slice(-400)));
 }
+/** Places that came from another device. */
+export const putPlaces = (app: App, all: Record<string, [number, number]>) => app.saveLocalStorage(PLACE, all);
 
 class GoTo extends Modal {
   constructor(p: BaseDesk, private g: { at: number; of: number; go: (n: number) => void }, private marks: number[]) { super(p.app); }

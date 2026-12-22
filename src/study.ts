@@ -1,3 +1,4 @@
+import { within } from "./late";
 import { App, Notice, Platform, TFile, moment, normalizePath, requestUrl, setIcon } from "obsidian";
 import type BaseDesk from "./main";
 import { Win } from "./window";
@@ -27,7 +28,7 @@ export async function openQuiz(p: BaseDesk, of: TFile, name: string, text: strin
   const start = () => {
     el.empty(); el.createDiv({ cls: "bd-strong", text: name });
     const box = el.createEl("textarea", { attr: { "aria-label": "Passage", placeholder: "The passage to be asked about" } }); box.value = text.trim().slice(0, 5000);
-    const under = el.createDiv({ cls: "bd-under" }), say = () => under.setText(`${box.value.length} of 5000 characters. Only this passage goes to ${p.ai.provider().name}, when you press the button.`); box.oninput = say; say();
+    const under = el.createDiv({ cls: "bd-under" }), say = () => under.setText(`${text.trim().length > 5000 && box.value === text.trim().slice(0, 5000) ? "This page is longer: only its first 5000 characters are here. Paste another part to be asked about it. " : `${box.value.length} of 5000 characters. `}Only this passage goes to ${p.ai.provider().name}, when you press the button.`); box.oninput = say; say();
     const b = el.createEl("button", { cls: "bd-solid", text: "Make the questions" });
     b.onclick = () => {
       const passage = box.value.trim().slice(0, 5000); if (!passage) { box.focus(); return; }
@@ -69,6 +70,7 @@ export async function openVocabulary(p: BaseDesk) {
     bar.empty(); for (const [t, on] of [[`All ${rows.length}`, false], [`To review ${due.length}`, true]] as [string, boolean][]) bar.createEl("button", { cls: "bd-chip" + (only === on ? " is-on" : ""), text: t }).onclick = () => { only = on; void draw(); };
     list.empty(); const now = (only ? due : rows).filter((m) => !q || (m[1] + " " + m[2]).toLowerCase().includes(q));
     if (!now.length) list.createDiv({ cls: "bd-under", text: rows.length ? "Nothing here." : "Keep a word from the dictionary, and it stands here." });
+    if (now.length > 300) list.createDiv({ cls: "bd-under", text: `Showing 300 of ${now.length}. Search to see the rest.` });
     for (const m of now.slice(0, 300)) {
       const r = list.createDiv({ cls: "bd-row" }), t = r.createEl("button", { cls: "bd-row-title bd-row-main" }); const w = t.createDiv(); w.createDiv({ cls: "bd-strong", text: m[1] }); w.createDiv({ cls: "bd-under", text: m[2] + (m[3] ? ` · reviewed ${moment(m[3]).format("D MMM")}` : "") }); t.onclick = () => void p.dictionary.show(m[1]);
       const b = r.createEl("button", { cls: "bd-icon", attr: { "aria-label": `Reviewed ${m[1]}` } }); setIcon(b, m[3] && m[3] >= week ? "circle-check" : "circle");
@@ -123,6 +125,6 @@ async function viaVault(app: App, f: File) {
 
 /** The title of a site, asked from the site itself once. */
 export async function siteTitle(url: string): Promise<string> {
-  const r = await requestUrl({ url, throw: false }); if (r.status >= 400 || !/html/i.test(r.headers["content-type"] ?? r.headers["Content-Type"] ?? "html")) return "";
+  const r = await within(requestUrl({ url, throw: false }), 20); if (r.status >= 400 || !/html/i.test(r.headers["content-type"] ?? r.headers["Content-Type"] ?? "html")) return "";
   const d = new DOMParser().parseFromString(r.text.slice(0, 300000), "text/html"); return (d.querySelector('meta[property="og:title"]')?.getAttribute("content") || d.title || "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
