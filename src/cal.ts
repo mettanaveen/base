@@ -130,7 +130,7 @@ export class Calendars {
   /** What goes out: open tasks with a day, and meetings. */
   private items() {
     const s = this.p.store, out: { uid: string; file: TFile; kind: "task" | "meeting"; name: string; day: string; time: string; mark: string }[] = [];
-    const add = (file: TFile, kind: "task" | "meeting", name: string, day: string, time: string) => { const uid = String(s.fm(file).calendar ?? ""); out.push({ uid, file, kind, name, day, time, mark: `${file.path}|${day}|${time}|${name}|` }); };
+    const add = (file: TFile, kind: "task" | "meeting", name: string, day: string, time: string) => { const uid = String(s.fm(file).calendar ?? ""); out.push({ uid, file, kind, name, day, time, mark: `${file.path}|${day}|${time}|${name}|` + (kind === "task" ? this.p.work.alarmMinutes(file, moment(`${day}T${time || "00:00"}`)).map((n) => n + ";").join("") : "") }); };
     for (const t of s.tasks()) if (t.date && t.line === null && !t.done) add(t.file, "task", t.title, t.date, t.time ?? "");
     for (const m of s.all("meeting")) { const fm = s.fm(m); add(m, "meeting", s.name(m), s.dayOf(m), String(fm.time ?? "").slice(0, 5)); }
     return out;
@@ -149,10 +149,10 @@ export class Calendars {
       const a = moment(`${i.day}T${i.time || "00:00"}`), z = a.clone().add(i.time ? (i.kind === "meeting" ? 60 : 30) : 1440, "minutes"), at = `${i.day}|${i.time}|${i.name}`; let id = had?.id;
       if (to === "apple") {
         const utc = (m: moment.Moment) => m.clone().utc().format("YYYYMMDD[T]HHmmss[Z]");
-        const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Base Desk//EN", "BEGIN:VEVENT", "UID:" + i.uid, "DTSTAMP:" + utc(moment()), ...(i.time ? ["DTSTART:" + utc(a), "DTEND:" + utc(z)] : ["DTSTART;VALUE=DATE:" + a.format("YYYYMMDD"), "DTEND;VALUE=DATE:" + a.clone().add(1, "day").format("YYYYMMDD")]), "SUMMARY:" + esc(i.name), "END:VEVENT", "END:VCALENDAR", ""].map(fold).join("\r\n");
+        const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Base Desk//EN", "BEGIN:VEVENT", "UID:" + i.uid, "DTSTAMP:" + utc(moment()), ...(i.time ? ["DTSTART:" + utc(a), "DTEND:" + utc(z)] : ["DTSTART;VALUE=DATE:" + a.format("YYYYMMDD"), "DTEND;VALUE=DATE:" + a.clone().add(1, "day").format("YYYYMMDD")]), "SUMMARY:" + esc(i.name), ...(i.kind === "task" ? this.p.work.alarms(i.file, a, i.name) : []), "END:VEVENT", "END:VCALENDAR", ""].map(fold).join("\r\n");
         const r = await this.dav("PUT", this.at(into, i.uid), ics); if (r.status >= 400) throw new Error(`Apple Calendar did not take "${i.name}" (${r.status}).`);
       } else {
-        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone, ev = { summary: i.name, start: i.time ? { dateTime: a.format(), timeZone: zone } : { date: i.day }, end: i.time ? { dateTime: z.format(), timeZone: zone } : { date: a.clone().add(1, "day").format("YYYY-MM-DD") } };
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone, rings = i.kind === "task" ? this.p.work.alarmMinutes(i.file, a).filter((n) => n <= 0 && n >= -40320) : [], ev = { ...(rings.length ? { reminders: { useDefault: false, overrides: rings.slice(0, 5).map((n) => ({ method: "popup", minutes: -n })) } } : {}), summary: i.name, start: i.time ? { dateTime: a.format(), timeZone: zone } : { date: i.day }, end: i.time ? { dateTime: z.format(), timeZone: zone } : { date: a.clone().add(1, "day").format("YYYY-MM-DD") } };
         const raw = id ? this.googleId(id) : null; const got = raw ? await this.g.updateEvent(raw[0], raw[1], ev) : await this.g.createEvent(into, ev); id = got?.id ?? id;
       }
       sent[i.uid] = { mark: i.mark, path: i.file.path, id, at }; save();

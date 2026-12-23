@@ -1,0 +1,8 @@
+/** A PDF of pictures, one a page. Written by hand: it needs no library for this. */
+export function pdfOf(pages: { data: Uint8Array; w: number; h: number; tall: number }[]): ArrayBuffer {
+  const parts: Uint8Array[] = [], at: number[] = [], enc = new TextEncoder(); let size = 0; const put = (d: string | Uint8Array) => { const b = typeof d === "string" ? enc.encode(d) : d; parts.push(b); size += b.length; }, obj = (n: number, d: string) => { at[n] = size; put(`${n} 0 obj\n${d}\nendobj\n`); };
+  put("%PDF-1.4\n"); put(new Uint8Array([37, 226, 227, 207, 211, 10])); obj(1, "<< /Type /Catalog /Pages 2 0 R >>"); obj(2, `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(" ")}] >>`);
+  pages.forEach((p, i) => { const n = 3 + i * 3, w = 595, h = Math.round(595 * p.tall * 100) / 100, draw = `q ${w} 0 0 ${h} 0 0 cm /P Do Q`; obj(n, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /P ${n + 2} 0 R >> >> /Contents ${n + 1} 0 R >>`); obj(n + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+    at[n + 2] = size; put(`${n + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.data.length} >>\nstream\n`); put(p.data); put("\nendstream\nendobj\n"); });
+  const x = size, n = 3 + pages.length * 3; put(`xref\n0 ${n}\n0000000000 65535 f \n${at.slice(1).map((o) => String(o).padStart(10, "0") + " 00000 n \n").join("")}trailer\n<< /Size ${n} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`); const all = new Uint8Array(size); let o = 0; for (const b of parts) { all.set(b, o); o += b.length; } return all.buffer;
+}

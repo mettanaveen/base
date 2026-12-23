@@ -1,4 +1,5 @@
-import { ChooseTools, type Known } from "./choose";
+import { TimeSheet } from "./work";
+import { ChooseTools, Known, inOrder, runTool, toolNamed } from "./choose";
 import { RecordingsSheet } from "./recordings";
 import type { CalEvent } from "./cal";
 import { openRelated } from "./connect";
@@ -9,14 +10,16 @@ import { ItemView, MarkdownRenderer, Menu, Notice, Scope, TFile, WorkspaceLeaf, 
 import type BaseDesk from "./main";
 import { Kind, Status, Task, today, LEVELS, safeName } from "./data";
 import { Entry } from "./history";
+import { NewPen } from "./newpen";
 import { MoveSheet, trashAsk } from "./modals";
 import { CompareSheet, PlanSheet, READS, bring } from "./bring";
 import { InkPad, InkSurface, byHand } from "./ink";
-import { Ask, CardSheet, Confirm, MeetingAsk, Pick, ProjectSheet, TaskSheet, ToolBox, DecisionSheet, Decision } from "./modals";
+import { Line, type LineWants } from "./line";
+import { Ask, CardSheet, Confirm, MeetingAsk, Pick, ProjectSheet, TaskSheet, ToolBox, DecisionSheet, Decision, stay } from "./modals";
 
 export const VIEW = "base-desk";
-type Page = "home" | "paper" | "daily" | "meetings" | "reading" | "projects" | "library" | "inbox" | "trash";
-const TITLES: Record<Page, string> = { home: "Home", paper: "Paper", daily: "Daily", meetings: "Meetings", reading: "Reading", projects: "Projects", library: "Library", inbox: "Inbox", trash: "Trash" };
+type Page = "tasks" | "home" | "paper" | "daily" | "meetings" | "reading" | "projects" | "library" | "inbox" | "trash";
+const TITLES: Record<Page, string> = { tasks: "All tasks", home: "Home", paper: "Paper", daily: "Daily", meetings: "Meetings", reading: "Reading", projects: "Projects", library: "Library", inbox: "Inbox", trash: "Trash" };
 const RAIL: [Page, string][] = [["home", "house"], ["paper", "file-text"], ["daily", "calendar-days"], ["meetings", "audio-lines"], ["reading", "book-open"], ["projects", "folder"], ["library", "library"], ["inbox", "inbox"]];
 /** Old page names, so a desk saved by the first version still opens. */
 const OLD: Record<string, Page> = { tasks: "daily", thoughts: "library", boards: "paper", notebooks: "paper" };
@@ -32,7 +35,7 @@ const SAID: Record<string, string> = { added: "Added", edited: "Changed", wrote:
 const said = (l: string) => l.replace(/!\[\[[^\]]*\.svg[^\]]*\]\]/g, "(handwriting)").replace(/!?\[\[(?:[^\]|]*\/)?([^\]|/]+?)(?:\|([^\]]*))?\]\]/g, (_, a, b) => b ?? a);
 
 const railNow: Known[] = [];
-export const chooseRail = (p: BaseDesk) => { if (railNow.length) new ChooseTools(p, "desk", railNow).open(); else new Notice("Open the Desk first."); };
+export const chooseRail = (p: BaseDesk) => { if (railNow.length) new ChooseTools(p, "desk", railNow, []).open(); else new Notice("Open the Desk first."); };
 
 export class DeskView extends ItemView {
   page: Page = "home";
@@ -52,11 +55,7 @@ export class DeskView extends ItemView {
   private picked: Set<string> | null = null;
   private openEntries = new Set<string>();
   private showDone = false;
-  private quick = false; // the entry box under the calendar
-  private quickPen = false;
-  private entry: { day: string; el: HTMLElement; ink: InkSurface; sync: () => void } | null = null;
   private scratchOpen = false;
-  private scratchPen = true;
   private pad: { day: string; el: HTMLElement; ink: InkSurface; saved: string } | null = null;
   private asBoard = false;
   private deepTasks = false;
@@ -106,7 +105,7 @@ export class DeskView extends ItemView {
     this.registerDomEvent(this.contentEl, "pointerdown", () => { this.pointer = true; });
     for (const e of ["pointerup", "pointercancel"] as const) this.registerDomEvent(window, e, () => { this.pointer = false; });
     this.registerDomEvent(this.contentEl, "focusout", () => { if (this.stale) this.refresh(); });
-    this.register(() => { window.clearTimeout(this.timer); this.sound?.pause(); this.entry?.ink.stop(); this.pad?.ink.stop(); });
+    this.register(() => { window.clearTimeout(this.timer); this.sound?.pause(); this.pad?.ink.stop(); for (const k of [...this.lines.keys()]) this.endLine(k); });
     // A desk left open overnight should show the new day.
     let last = today();
     this.registerInterval(window.setInterval(() => {
@@ -144,6 +143,7 @@ export class DeskView extends ItemView {
     await this.store.readCheckboxes();
     if (turn !== this.turn) return;
     if (this.query.trim() && ["paper", "reading", "library"].includes(this.page)) {
+      for (const f of this.app.vault.getFiles()) if (f.extension === "basepen" && f.stat.size < 2e7 && this.texts.get(f.path)?.m !== f.stat.mtime) this.texts.set(f.path, { m: f.stat.mtime, text: NewPen.words(await this.app.vault.cachedRead(f)) });
       for (const f of this.app.vault.getMarkdownFiles()) if (f.stat.size < 400000 && this.texts.get(f.path)?.m !== f.stat.mtime) this.texts.set(f.path, { m: f.stat.mtime, text: (await this.app.vault.cachedRead(f)).replace(/(^|\n)(%%|```)[\s\S]*/, "") });
       if (turn !== this.turn) return;
     }
@@ -155,6 +155,7 @@ export class DeskView extends ItemView {
     const main = body.createDiv({ cls: "bd-main" });
     if (this.page === "home") this.home(body, main);
     else if (this.page === "daily") this.daily(main);
+    else if (this.page === "tasks") this.allTasks(body, main);
     else if (this.page === "projects") this.projects(body, main);
     else if (this.page === "meetings") this.meetings(body, main);
     else if (this.page === "inbox") this.inbox(body, main);
@@ -190,7 +191,7 @@ export class DeskView extends ItemView {
     const rail = into.createEl("nav", { cls: "bd-rail", attr: { "aria-label": "Desk" } });
     const waiting = this.store.inbox().length;
     const nav = (label: string, icon: string, act: (e: MouseEvent) => void, cls = "") => {
-      const b = rail.createEl("button", { cls: "bd-nav " + cls + (this.plugin.settings.navOff.includes(label) ? " bd-off" : ""), attr: { "aria-label": label } }); if (!/^(Home|Settings|Add|More)$/.test(label) && !railNow.some((k) => k.name === label)) railNow.push({ icon, name: label });
+      const b = rail.createEl("button", { cls: "bd-nav " + cls + (this.plugin.settings.navOff.includes(label) ? " bd-off" : ""), attr: { "aria-label": label } }); if (!/^(Home|Settings|Add|More)$/.test(label) && !cls.includes("is-added") && !railNow.some((k) => k.name === label)) railNow.push({ icon, name: label });
       setIcon(b.createSpan({ cls: "bd-nav-icon" }), icon); b.createSpan({ cls: "bd-nav-label", text: label }); b.onclick = act;
       return b;
     };
@@ -212,6 +213,8 @@ export class DeskView extends ItemView {
     nav("Google", "globe", () => this.plugin.web(), "is-extra");
     nav("Trash", "trash-2", () => this.trashSheet(), "is-extra");
     nav("Settings", "settings", () => this.plugin.openSettings(), "is-extra");
+    const s = this.plugin.settings; for (const id of s.navOn) { const k = toolNamed(this.plugin, id); if (k && !rail.querySelector(`[aria-label="${CSS.escape(k.name)}"]`)) nav(k.name, k.icon, () => runTool(this.plugin, id), "is-extra is-added").dataset.key = id; }
+    if (s.navOrder.length || s.navOn.length) { const by = new Map([...rail.querySelectorAll<HTMLElement>("button.bd-nav")].map((b) => [b.dataset.key ?? b.getAttribute("aria-label")!, b])), free = [...by.keys()].filter((n) => !/^(Home|Settings|Add|More)$/.test(n)), at = [...by.values()].filter((b) => !b.hasClass("is-added") && free.includes(b.getAttribute("aria-label")!)).map((b) => { const m = createSpan(); b.before(m); return m; }), last = rail.querySelector('[aria-label="Settings"]')!; inOrder(free, s.navOrder).forEach((n, i) => { const b = by.get(n)!; if (at[i]) at[i].replaceWith(b); else last.before(b); }); }
   }
 
   private captureMenu(e: MouseEvent) {
@@ -237,12 +240,15 @@ export class DeskView extends ItemView {
     add("Files", "folder-tree", () => this.app.workspace.leftSplit.toggle());
     add("Links to this page", "link", () => this.app.workspace.rightSplit.toggle());
     add("Search", "search", () => this.plugin.command("switcher:open", "Quick switcher is off in Core plugins."));
+    add("All tasks", "list-checks", () => this.go("tasks"));
+    add("Focus timer", "timer", () => this.plugin.work.focus());
     add("Ask AI", "message-circle", () => void this.plugin.openChat());
     add("Web", "globe", () => this.plugin.web());
     add("Trash", "trash-2", () => this.trashSheet());
     m.addSeparator();
     add("Choose your left bar", "sliders-horizontal", () => chooseRail(this.plugin));
     add("Close all other tabs", "x", () => this.plugin.tidy());
+    add("Change vault", "vault", () => this.plugin.command("app:open-vault", "Your vaults cannot be opened from here."));
     add(this.plugin.settings.quiet ? "Show all of Obsidian" : "Hide Obsidian's clutter", "eye", () => this.run(() => this.plugin.set({ quiet: !this.plugin.settings.quiet })));
     add("Settings", "settings", () => this.plugin.openSettings());
     m.showAtMouseEvent(e);
@@ -325,7 +331,8 @@ export class DeskView extends ItemView {
     if (kind !== "audio") add("Ask AI about it", "message-circle", () => void this.plugin.openChat().then((c) => c.add(f)));
     add("Copy link", "link", () => void navigator.clipboard.writeText(s.link(f)).then(() => new Notice("Link copied.")));
     if (["pdf", "note", "meeting", "thought", "project"].includes(kind ?? "")) add("Compare with another", "columns-2", () => new CompareSheet(this.plugin, f).open());
-    if (kind !== "notebook") add("Duplicate", "copy", () => this.run(() => s.duplicate(f)));
+    for (const [t, i, go] of this.plugin.newPen.offers(f)) add(t, i, go);
+    if (kind !== "notebook" || f.extension === "basepen") add("Duplicate", "copy", () => this.run(() => s.duplicate(f)));
     add("Move to a folder", "folder-tree", () => this.moveFiles([f]));
     m.addSeparator();
     const shut = this.plugin.settings.hidden.includes(f.path);
@@ -420,7 +427,7 @@ export class DeskView extends ItemView {
     if (!list.length) { this.newArea((n) => s.setArea(f, n)); return; }
     new PickText(this.plugin, [...list.filter((a) => a !== now), ...(now ? [none] : []), fresh], "Which area?", (n) => { if (n === fresh) this.newArea((x) => s.setArea(f, x)); else this.run(() => s.setArea(f, n === none ? null : n)); }).open();
   }
-  private newArea(then?: (name: string) => Promise<unknown>) { new Ask(this.app, "New area", "Name, such as Design", "Add", (n) => this.run(async () => { await this.store.addArea(n); await then?.(n.trim()); })).open(); }
+  private newArea(then?: (name: string) => Promise<unknown>) { new Ask(this.app, "New area", "Name, such as Design", "Add", (n) => this.run(async () => { await this.store.addArea(n); await then?.(n.trim()); }), "", !then).open(); }
   private pickProject(done: (p: TFile) => void) {
     const list = this.store.all("project");
     if (!list.length) { this.askProject(null, done); return; }
@@ -433,12 +440,12 @@ export class DeskView extends ItemView {
   // ---- making ----
 
   private askProject(parent: TFile | null, done?: (p: TFile) => void, area = "") {
-    new ProjectSheet(this.app, parent ? "New project inside " + this.name(parent) : "New project", { name: "", goal: "", start: "", due: "", status: "active" }, "Create", (v) => this.run(async () => {
+    new ProjectSheet(this.app, parent ? "New project inside " + this.name(parent) : "New project", { name: "", goal: "", start: "", due: "", status: "active" }, "Create", (v, more) => this.run(async () => {
       const f = await this.store.project(v.name, parent);
       await this.facts(f, v);
       await this.cached(f); if (area) await this.store.setArea(f, area);
-      if (done) done(f); else this.go("projects", f.path);
-    })).open();
+      if (more) this.refresh(); else if (done) done(f); else this.go("projects", f.path);
+    }), !done).open();
   }
   private facts(f: TFile, v: { goal: string; start: string; due: string; status: string }) {
     return this.app.fileManager.processFrontMatter(f, (fm) => {
@@ -470,11 +477,6 @@ export class DeskView extends ItemView {
       await this.store.thought(label || "Handwritten", project, await this.store.ink(svg)); new Notice(project ? "Kept in this project." : "Kept in Inbox.");
     })).open();
   }
-  private inkTask(date: string | null, project: TFile | null, from?: TFile) {
-    new InkPad(this.app, "Write a task by hand", (svg, label) => this.run(async () => {
-      await this.store.task(label || "Handwritten " + moment().format("D MMM HH.mm"), date, project, { ink: await this.store.ink(svg), from });
-    })).open();
-  }
   /** The words as they are spoken, under the record row of the meeting they belong to. */
   showLive() { const r = this.plugin.recorder, at = this.contentEl.querySelector<HTMLElement>(".bd-live-place"); if (at && r.live && r.file?.path === at.dataset.path) at.appendChild(r.live.el); }
   /** Records on in the same meeting. On another day the day stands in the notes, so it is clear what was written when. */
@@ -486,10 +488,10 @@ export class DeskView extends ItemView {
   }
   askMeeting(project: TFile | null, day = today(), after: TFile | null = null) {
     const recent = after ? [] : this.store.all("meeting").sort((a, b) => b.stat.mtime - a.stat.mtime).filter((m) => moment().diff(moment(this.store.daysOf(m).pop()), "days") < 15 && (!project || this.store.projectOf(m)?.path === project.path)).slice(0, 3).map((m) => ({ name: this.name(m), day: moment(this.store.daysOf(m).pop()).format("ddd D MMM"), go: () => this.go("meetings", m.path) }));
-    new MeetingAsk(this.app, day, recent, (name, on, time) => this.run(async () => {
+    new MeetingAsk(this.app, day, recent, (name, on, time, more) => this.run(async () => {
       const f = await this.store.meeting(name, project, on, after);
       if (time) await this.app.fileManager.processFrontMatter(f, (fm) => { fm.time = time; });
-      await this.cached(f);
+      await this.cached(f); if (more) { this.refresh(); return; }
       this.go("meetings", f.path); void this.plugin.dropBlank(f);
     })).open();
   }
@@ -521,38 +523,30 @@ export class DeskView extends ItemView {
   askPlan() { new PlanSheet(this.plugin, (f) => { this.go("projects", f.path); }).open(); }
   toolBox() { new ToolBox(this.plugin, this.plugin.tools()).open(); }
 
+  /** The lines you type or write on. They outlive a redraw of the page, so nothing on them is lost. */
+  private lines = new Map<string, Line>();
+  private line(key: string, want: LineWants, made?: (l: Line) => void) { let l = this.lines.get(key); if (!l) { this.lines.set(key, (l = new Line(want))); made?.(l); } else { l.want = want; l.text.placeholder = want.hint; } return l; }
+  private endLine(key: string) { this.lines.get(key)?.stop(); this.lines.delete(key); }
+
   private capture(el: HTMLElement, key: string, project: TFile | null, hint = "Write a thought") {
     const box = el.createDiv({ cls: "bd-capture" });
-    const t = box.createEl("textarea", { attr: { rows: "1", placeholder: hint, "aria-label": hint } });
-    t.value = this.drafts[key] ?? "";
-    this.iconButton(box, "mic", "Say it", () => this.sayThought(project));
-    this.iconButton(box, "paperclip", "Add a picture or file", () => this.importFiles(project));
-    this.iconButton(box, "pen-line", "Write by hand", () => this.inkThought(project));
-    const save = box.createEl("button", { cls: "bd-solid", text: "Keep" });
-    const grow = () => { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 280) + "px"; };
-    const sync = () => { this.drafts[key] = t.value; save.disabled = !t.value.trim(); };
-    const keep = () => {
-      const text = t.value.trim();
-      if (!text) return;
-      save.disabled = true;
-      this.run(async () => {
-        try { await this.store.thought(text, project); } catch (e) { save.disabled = false; throw e; }
-        t.value = ""; sync(); grow(); this.stale = true; t.blur();
-      });
-    };
-    t.oninput = () => { sync(); grow(); };
-    t.onpaste = (e) => {
-      const d = e.clipboardData; if (!d) return; const tab = copied(d);
-      if (tab) { e.preventDefault(); const at = t.selectionStart, pre = at && t.value[at - 1] !== "\n" ? "\n\n" : ""; t.setRangeText(pre + tab + "\n", at, t.selectionEnd, "end"); sync(); grow(); }
-      else if (d.files.length && !d.getData("text/plain").trim()) { e.preventDefault(); this.bringIn([...d.files], project); }
-    };
+    const l = this.line("c:" + key, { hint, done: "Keep", open: true, add: async (text, svg) => {
+      try { await this.store.thought(text, project, svg ? await this.store.ink(svg) : undefined); } catch (e) { new Notice((e as Error).message, 9000); throw e; }
+      this.stale = true; this.just(l.el, text.split("\n")[0], undefined, svg); this.refresh();
+    } }, (l) => {
+      this.iconButton(l.side, "mic", "Say it", () => this.sayThought(project));
+      this.iconButton(l.side, "paperclip", "Add a picture or file", () => this.importFiles(project));
+      const t = l.text; t.onpaste = (e) => {
+        const d = e.clipboardData; if (!d) return; const tab = copied(d);
+        if (tab) { e.preventDefault(); const at = t.selectionStart, pre = at && t.value[at - 1] !== "\n" ? "\n\n" : ""; t.setRangeText(pre + tab + "\n", at, t.selectionEnd, "end"); t.dispatchEvent(new Event("input")); }
+        else if (d.files.length && !d.getData("text/plain").trim()) { e.preventDefault(); this.bringIn([...d.files], project); }
+      };
+      t.addEventListener("focus", () => { this.keepNow = () => void l.keep(true); });
+    });
+    box.appendChild(l.el); l.fit();
     box.ondragover = (e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); box.addClass("is-over"); } };
     box.ondragleave = () => box.removeClass("is-over");
     box.ondrop = (e) => { box.removeClass("is-over"); const l = [...(e.dataTransfer?.files ?? [])]; if (l.length) { e.preventDefault(); this.bringIn(l, project); } };
-    t.onfocus = () => { this.keepNow = keep; };
-    save.onclick = keep;
-    sync();
-    if (t.value) window.requestAnimationFrame(grow);
   }
 
   private projectMenu(e: MouseEvent, now: TFile | null, done: (p: TFile | null) => void) {
@@ -564,39 +558,36 @@ export class DeskView extends ItemView {
     if (now) m.addItem((i) => i.setTitle("No project").setIcon("x").onClick(() => done(null)));
     m.showAtMouseEvent(e);
   }
-  private addTask(el: HTMLElement, key: string, date: () => string | null, project: TFile | null, hint: string, from?: TFile) {
-    const f = el.createEl("form", { cls: "bd-add" });
-    setIcon(f.createSpan({ cls: "bd-row-icon" }), "plus");
-    const i = f.createEl("input", { type: "text", attr: { placeholder: hint, "aria-label": hint, enterkeyhint: "done" } });
-    i.value = this.drafts[key] ?? "";
-    i.oninput = () => { this.drafts[key] = i.value; };
+  /** Makes the task on the line. "Call Sam 14:30" lands on the day with that time. */
+  private async makeTask(text: string, svg: string | null, day: string | null, project: TFile | null, from?: TFile) {
+    const title = text.split("\n")[0].trim(), body = text.split("\n").slice(1).join("\n").trim(), m = title.match(/^(.*\S)\s+(?:at )?([01]?\d|2[0-3]):([0-5]\d)$/), ink = svg ? await this.store.ink(svg) : undefined;
+    return this.store.task((m && day ? m[1] : title) || "Handwritten " + moment().format("D MMM HH.mm"), m && day ? `${day}T${m[2].padStart(2, "0")}:${m[3]}` : day, project, { from, ink, ...(body ? { body: body + "\n" } : {}) });
+  }
+  private addTask(el: HTMLElement, key: string, date: () => string | null, project: TFile | null, hint: string, from?: TFile, open = false) {
+    const box = el.createDiv({ cls: "bd-add" }), k = "t:" + key;
     if (from) {
-      // In a meeting the day is chosen here; everywhere else it is the day that is open.
-      const d = f.createEl("input", { type: "date", cls: "bd-add-day", attr: { "aria-label": "Day of the task" } }); const days = this.store.daysOf(from); d.value = this.drafts[key + " day"] ?? days.find((x) => x >= today()) ?? today(); d.toggleClass("is-empty", !d.value);
+      const l = this.lines.get(k) as (Line & { project?: TFile | null }) | undefined; if (l && l.project !== undefined) project = l.project; const make = date; void make;
+      const d = createEl("input", { type: "date", cls: "bd-add-day", attr: { "aria-label": "Day of the task" } }), days = this.store.daysOf(from); d.value = this.drafts[key + " day"] ?? days.find((x) => x >= today()) ?? today(); d.toggleClass("is-empty", !d.value);
       d.onchange = () => { this.drafts[key + " day"] = d.value; d.toggleClass("is-empty", !d.value); }; date = () => d.value || null;
-      const b = f.createEl("button", { cls: "bd-add-home", type: "button", attr: { "aria-label": "Project of the task" } }); f.insertBefore(b, d); b.type = "button"; f.createEl("button", { cls: "bd-hidden", attr: { type: "submit", tabindex: "-1", "aria-hidden": "true" } });
-      const say = () => { b.empty(); setIcon(b.createSpan(), "folder"); b.createSpan({ text: project ? this.name(project) : "Project" }); b.toggleClass("is-empty", !project); }; say();
-      b.onclick = (e) => this.projectMenu(e, project, (to) => { project = to; say(); });
+      const b = createEl("button", { cls: "bd-add-home", attr: { type: "button", "aria-label": "Project of the task" } }), say = () => { b.empty(); setIcon(b.createSpan(), "folder"); b.createSpan({ text: project ? this.name(project) : "Project" }); b.toggleClass("is-empty", !project); }; say();
+      b.onclick = (e) => this.projectMenu(e, project, (to) => { project = to; const l = this.lines.get(k) as any; if (l) l.project = to; say(); }); box.append(b, d); box.addClass("has-where");
     }
-    const pen = this.iconButton(f, "pen-line", "Write it by hand", () => this.inkTask(date(), project, from)); pen.type = "button";
-    f.onsubmit = (e) => {
-      e.preventDefault();
-      const title = i.value.trim();
-      if (!title) return;
-      i.value = ""; this.drafts[key] = "";
-      this.run(async () => {
-        // "Call Sam 14:30" lands on the day with that time.
-        const m = title.match(/^(.*\S)\s+(?:at )?([01]?\d|2[0-3]):([0-5]\d)$/), day = date();
-        try { await (m && day ? this.store.task(m[1], `${day}T${m[2].padStart(2, "0")}:${m[3]}`, project, { from }) : this.store.task(title, day, project, { from })); }
-        catch (err) { i.value = title; this.drafts[key] = title; throw err; }
-        this.stale = true; i.blur();
-      });
-    };
+    const l = this.line(k, { hint, enter: true, open, add: async (text, svg) => {
+      let made: TFile; try { made = await this.makeTask(text, svg, date(), project, from); } catch (e) { new Notice((e as Error).message, 9000); throw e; }
+      this.stale = true; this.just(l.el, text.split("\n")[0], made, svg); this.refresh();
+    } });
+    box.prepend(l.el); l.fit(); return l;
+  }
+
+  /** What was added just now, right under its box, while the box waits for the next one. The page puts it in its place when you leave the box. */
+  private just(at: HTMLElement, text: string, file?: TFile, svg: string | null = null) {
+    let l = at.nextElementSibling as HTMLElement | null; if (!l?.hasClass("bd-just")) { l = createDiv({ cls: "bd-just", attr: { role: "status" } }); at.after(l); }
+    const r = l.createEl(file ? "button" : "div", { cls: "bd-just-row" }); setIcon(r.createSpan(), "check"); if (svg) r.createEl("img", { attr: { alt: "Handwriting", src: "data:image/svg+xml;utf8," + encodeURIComponent(svg.replace(/<metadata>[\s\S]*?<\/metadata>/, "")) } }); r.createSpan({ cls: "bd-row-title", text }); r.createSpan({ cls: "bd-row-note", text: file ? "Added" : "Kept" }); if (file) r.onclick = () => new TaskSheet(this.plugin, file).open(); l.prepend(r); while (l.childElementCount > 5) l.lastElementChild!.remove();
   }
 
   private setStatus(t: Task, to: Status) {
-    // A repeating task finishes one day at a time, which is TaskNotes' own work.
-    if (t.recurring) { this.run(async () => { await this.plugin.finishDay(t.file); this.refresh(); }); return; }
+    // A repeating task finishes one day at a time.
+    if (t.recurring && to === "done" && !t.done) { this.run(async () => { await this.plugin.finishDay(t.file); this.refresh(); }); return; }
     this.run(async () => {
       try {
         if (t.line !== null) await this.store.toggle(t); else await this.store.setStatus(t.file, to);
@@ -610,12 +601,13 @@ export class DeskView extends ItemView {
     const c = this.iconButton(r, t.done ? "circle-check" : t.status === "doing" ? "circle-dot" : "circle", (t.done ? "Reopen " : "Finish ") + t.title, () => { c.disabled = true; this.setStatus(t, t.done ? "todo" : "done"); });
     const b = r.createEl("button", { cls: "bd-row-main" });
     const w = b.createDiv({ cls: "bd-row-title" });
-    if (t.ink) w.createDiv({ cls: "bd-ink" }).createEl("img", { attr: { src: this.app.vault.getResourcePath(t.ink), alt: t.title } }); else w.createDiv({ text: t.title });
+    if (!t.ink || !/^Handwritten /.test(t.title)) w.createDiv({ text: t.title }); if (t.ink) w.createDiv({ cls: "bd-ink" }).createEl("img", { attr: { src: this.app.vault.getResourcePath(t.ink), alt: "Handwriting" } });
     const p = this.file(t.project), up = this.file(t.parent);
-    const under = [opt.project !== false && p ? this.trailName(p) : "", up ? this.name(up) : "", t.who ? (t.who === this.plugin.me ? "You" : t.who) : "", t.steps[1] ? `${t.steps[0]} of ${t.steps[1]} steps` : "", t.line !== null && !p ? this.name(t.file) : ""].filter(Boolean).join(" · ");
+    const under = [opt.project !== false && p ? this.trailName(p) : "", up ? this.name(up) : "", t.who ? (t.who === this.plugin.me ? "You" : t.who) : "", t.steps[1] ? `${t.steps[0]} of ${t.steps[1]} steps` : "", t.line !== null && !p ? this.name(t.file) : "", t.line === null && this.plugin.work.runs(t.file) ? "Timer running" : ""].filter(Boolean).join(" · ");
     if (under) w.createDiv({ cls: "bd-under", text: under });
     const late = !!t.date && t.date < today() && !t.done;
     const when = [opt.date !== false && t.date ? moment(t.date).format("D MMM") : "", t.time ?? ""].filter(Boolean).join(" ");
+    if (t.recurring) { const x = b.createSpan({ cls: "bd-row-note bd-again", attr: { "aria-label": "Repeats" } }); setIcon(x, "repeat"); }
     if (when) b.createSpan({ cls: "bd-row-note" + (late ? " is-late" : ""), text: when });
     b.onclick = () => t.line === null ? new TaskSheet(this.plugin, t.file).open() : void this.plugin.open(t.file);
     if (t.line === null) this.iconButton(r, "ellipsis", "More for " + t.title, (e) => this.fileMenu(e, t.file));
@@ -790,7 +782,7 @@ export class DeskView extends ItemView {
       const fm = this.store.fm(m);
       out.push({ time: day !== this.store.dayOf(m) ? /(\d\d)(\d\d)\d\d part/.exec((this.app.metadataCache.getFileCache(m)?.embeds ?? []).find((e) => e.link.includes(day + " "))?.link ?? "")?.slice(1, 3).join(":") ?? "" : String(fm.time ?? (String(fm.created ?? "").startsWith(day) ? String(fm.created).slice(11, 16) : "")), name: this.name(m), icon: "audio-lines", open: () => this.go("meetings", m.path) });
     }
-    for (const t of this.store.tasks()) if (t.date === day && t.time && !t.done) out.push({ time: t.time, name: t.title, icon: "clock", ink: t.ink, open: () => new TaskSheet(this.plugin, t.file).open() });
+    for (const t of this.store.tasks()) if (t.time && !t.done && (t.date === day || (t.recurring && this.plugin.work.on(t, day) === "coming"))) out.push({ time: t.time, name: t.title, icon: "clock", ink: t.ink, open: () => new TaskSheet(this.plugin, t.file).open() });
     for (const p of this.store.all("project")) if (String(this.store.fm(p).due ?? "").slice(0, 10) === day) out.push({ time: "", name: this.name(p) + " is due", icon: "flag", open: () => this.go("projects", p.path) });
     for (const e of this.plugin.cal.on(day)) out.push({ time: e.time, name: e.name, icon: "calendar-days", from: e.from, open: () => this.eventSheet(e) });
     return out.sort((a, b) => a.time.localeCompare(b.time));
@@ -818,7 +810,7 @@ export class DeskView extends ItemView {
     new Ask(this.app, "New event, " + moment(day).format("D MMMM"), "For example: Call Sam 14:30", "Add", (v) => this.run(async () => {
       const m = v.match(/^(.*\S)\s+(?:at )?([01]?\d|2[0-3]):([0-5]\d)$/);
       await this.store.task(m ? m[1] : v, `${day}T${m ? m[2].padStart(2, "0") + ":" + m[3] : "09:00"}`, null);
-    })).open();
+    }), "", true).open();
   }
 
   // The calendar page of base, build 75: same buttons, same places, same sizes.
@@ -845,7 +837,7 @@ export class DeskView extends ItemView {
     this.iconButton(right, "square-plus", this.dayTab === "Events" ? "Add timed task" : "Add task", () => {
       if (this.dayTab === "Events") { this.addEvent(this.day); return; }
       if (this.dayTab !== "Tasks") this.dayTab = "To-Do";
-      this.quick = true; void this.render().then(() => this.contentEl.querySelector<HTMLInputElement>(".bd-composer input")?.focus());
+      this.scratchOpen = false; void this.render().then(() => this.lines.get("t:new " + this.day)?.use("text", true));
     });
 
     const body = board.createDiv({ cls: "bd-daily-mid" });
@@ -865,11 +857,9 @@ export class DeskView extends ItemView {
     const tasks = this.dayTab === "To-Do" || this.dayTab === "Tasks";
     const bar = this.tabs(el, ["To-Do", "Tasks", "Notes", "Logs", "Events"] as DayTab[], this.dayTab, go);
     bar.lastElementChild!.toggleClass("is-narrow-only", this.dayTab !== "Events");
-    if (tasks) this.iconButton(bar, this.quick ? "circle-minus" : "circle-plus", this.quick ? "Hide quick task entry" : "Open quick task entry", () => { this.quick = !this.quick; void this.render(); }).addClass("bd-tabs-end");
-    if (tasks && this.quick) this.composer(el);
+    if (tasks) this.dayBlock(el);
     this.deadlines(el);
     this.dayList(el.createDiv({ cls: "bd-day-list" }), 0);
-    if (tasks) this.scratch(el);
   }
 
   private deadlines(el: HTMLElement) {
@@ -881,61 +871,30 @@ export class DeskView extends ItemView {
     }
   }
 
-  /** New task for the chosen day, typed or written right here. */
-  private composer(el: HTMLElement) {
-    if (this.entry && this.entry.day !== this.day) { this.entry.ink.stop(); this.entry = null; }
-    const day = this.day, box = el.createDiv({ cls: "bd-composer" }), top = box.createDiv({ cls: "bd-composer-top" });
-    for (const [pen, icon, label] of [[false, "type", "Type"], [true, "pen", "Pen"]] as [boolean, string, string][]) {
-      const b = this.button(top, label, icon, () => { this.quickPen = pen; void this.render(); });
-      b.toggleClass("is-on", this.quickPen === pen); b.setAttribute("aria-pressed", String(this.quickPen === pen));
-    }
-    const save = this.iconButton(top, "circle-plus", "Save task", () => keep()); save.addClass("bd-tabs-end");
-    const i = createEl("input", { type: "text", attr: { placeholder: "New task", "aria-label": "New task", enterkeyhint: "done" } });
-    if (!this.entry) { const x = createDiv({ cls: "bd-entry-ink" }); this.entry = { day, el: x, ink: new InkSurface(x, { page: 768, changed: () => this.entry?.sync() }), sync: () => {} }; }
-    const ink = this.entry.ink;
-    if (this.quickPen) box.appendChild(this.entry.el);
-    i.value = this.drafts["new " + day] ?? "";
-    if (this.quickPen) i.placeholder = "Name for the handwritten task (optional)";
-    box.appendChild(i);
-    const sync = () => { this.drafts["new " + day] = i.value; save.disabled = !i.value.trim() && ink.blank; };
-    i.oninput = sync; i.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) keep(); };
-    // The ink outlives a redraw, the buttons do not: always tell the ones on screen.
-    this.entry.sync = sync; sync();
-    const keep = () => {
-      const text = i.value.trim();
-      if (!text && ink.blank) return;
-      save.disabled = true;
-      this.run(async () => {
-        const m = text.match(/^(.*\S)\s+(?:at )?([01]?\d|2[0-3]):([0-5]\d)$/);
-        await this.store.task(m ? m[1] : text || "Handwritten " + moment().format("D MMM HH.mm"), m ? `${day}T${m[2].padStart(2, "0")}:${m[3]}` : day, null, ink.blank ? {} : { ink: await this.store.ink(ink.svg()) });
-        delete this.drafts["new " + day]; ink.stop(); this.entry = null; this.quick = false; i.blur(); this.refresh();
-      });
-    };
-  }
-
-  /** A loose sheet for the day, written or typed. Ink is a picture in Base/Ink, words are in the day's note. */
-  private scratch(el: HTMLElement) {
-    const day = this.day, s = this.store, path = normalizePath(`${s.root()}/Ink/${day} scratch.svg`), box = el.createDiv({ cls: "bd-scratch" });
-    const h = box.createEl("button", { cls: "bd-scratch-head", attr: { "aria-expanded": String(this.scratchOpen) } });
-    setIcon(h.createSpan(), "square-pen"); h.createSpan({ cls: "bd-strong", text: "Scratch" });
-    const hint = h.createSpan({ cls: "bd-under" }); setIcon(h.createSpan({ cls: "bd-tabs-end" }), this.scratchOpen ? "chevron-up" : "chevron-down");
-    h.onclick = () => { this.scratchOpen = !this.scratchOpen; void this.render(); };
+  /** The one block of a day: a task, or the loose sheet of the day. On top: keyboard, pen, eraser, more room, add, done. */
+  private dayBlock(el: HTMLElement) {
+    const day = this.day, s = this.store, path = normalizePath(`${s.root()}/Ink/${day} scratch.svg`), box = el.createDiv({ cls: "bd-dayblock" }), key = "scratch " + day;
+    for (const k of [...this.lines.keys()]) if (/^(scratch|t:new) /.test(k) && !k.endsWith(day) && (k.startsWith("scratch") || this.lines.get(k)!.blank)) this.endLine(k);
+    const pick = (l: Line, now: string) => { l.top.querySelector(".bd-line-kind")?.remove(); const b = createEl("button", { cls: "bd-line-kind", attr: { type: "button", "aria-label": `This is a ${now.toLowerCase()}. Change` } }); b.createSpan({ text: now }); setIcon(b.createSpan(), "chevron-down"); l.top.prepend(b);
+      b.onclick = (e) => { const m = new Menu(); for (const [n, i, on] of [["Task", "circle-check", false], ["Scratch", "square-pen", true]] as [string, string, boolean][]) m.addItem((x) => x.setTitle(n).setIcon(i).setChecked(n === now).onClick(() => { this.scratchOpen = on; void this.render(); })); m.showAtMouseEvent(e); }; };
+    if (!this.scratchOpen) { const l = this.addTask(box, "new " + day, () => day, null, day === today() ? "New task for today" : "New task for " + moment(day).format("D MMMM"), undefined, true); pick(l, "Task"); }
     this.run(async () => {
-      const f = this.file(path), svg = f ? await this.app.vault.read(f) : "", note = this.file(`${s.root()}/Notes/${day} Daily.md`), text = note ? s.section(await this.app.vault.read(note), "Scratch") : "";
+      const f = this.file(path), svg = f ? await this.app.vault.read(f) : "", note = this.file(`${s.root()}/Notes/${day} Daily.md`), text = note ? s.section(await this.app.vault.read(note), "Scratch") : "", drawn = svg.includes("<path");
       if (!box.isConnected) return;
-      if (!this.scratchOpen) { hint.setText(text.split("\n")[0] || (svg.includes("<path") ? "Handwriting saved" : "Write or type for this date")); return; }
-      const sw = box.createDiv({ cls: "bd-composer-top" });
-      for (const [pen, icon, label] of [[true, "pen", "Pen"], [false, "type", "Type"]] as [boolean, string, string][]) { const b = this.button(sw, label, icon, () => { this.scratchPen = pen; void this.render(); }); b.toggleClass("is-on", this.scratchPen === pen); b.setAttribute("aria-pressed", String(this.scratchPen === pen)); }
-      if (this.scratchPen) {
-        box.appendChild(this.padOn(day, path, svg));
-      } else {
-        const t = box.createEl("textarea", { cls: "bd-paper", attr: { placeholder: "Write here", "aria-label": "Scratch text" } });
-        t.value = text; let was = text, wait = 0;
-        const save = () => { window.clearTimeout(wait); const v = t.value.trim(); if (v !== was) { was = v; this.run(async () => { await s.setSection(await s.dailyNote(day), "Scratch", v); }); } };
-        t.oninput = () => { window.clearTimeout(wait); wait = window.setTimeout(save, 900); }; t.onblur = save;
+      if (!this.scratchOpen) {
+        if (!text && !drawn) return; const r = box.createEl("button", { cls: "bd-scratch-head" }); setIcon(r.createSpan(), "square-pen"); r.createSpan({ cls: "bd-strong", text: "Scratch" }); r.createSpan({ cls: "bd-under", text: text.split("\n")[0] || "Handwriting saved" }); r.onclick = () => { this.scratchOpen = true; void this.render(); }; return;
       }
+      const had = this.kept2.get(key); if (had && this.lines.has(key) && (had.text !== text || had.svg !== svg) && !had.wait) this.endLine(key); // another device changed it
+      const l = this.line(key, { hint: "Write here", text, svg: drawn ? svg : undefined, page: 768, open: true, tall: 1, changed: () => { const k = this.kept2.get(key)!; window.clearTimeout(k.wait); k.wait = window.setTimeout(() => save(), 700); }, finish: () => { this.scratchOpen = false; save(); this.endLine(key); window.setTimeout(() => void this.render(), 250); } }, () => { this.kept2.set(key, { text, svg, wait: 0 }); });
+      const save = () => { const k = this.kept2.get(key)!; window.clearTimeout(k.wait); k.wait = 0; const t = l.text.value.trim(), now = l.svg ?? '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
+        this.run(async () => {
+          if (t !== k.text) { k.text = t; await s.setSection(await s.dailyNote(day), "Scratch", t); }
+          if (l.svg ? now !== k.svg : k.svg.includes("<path")) { k.svg = now; const old = this.file(path); if (old) await this.app.vault.modify(old, now); else { await s.folder(s.root() + "/Ink"); await this.app.vault.create(path, now); } }
+        }); };
+      pick(l, "Scratch"); box.appendChild(l.el); l.fit();
     });
   }
+  private kept2 = new Map<string, { text: string; svg: string; wait: number }>();
 
   /** A place to write by hand, kept as one picture. It stays while the page redraws, so Undo survives, and is rebuilt if another device changed it. */
   private padOn(key: string, path: string, svg: string, made?: () => Promise<unknown>) {
@@ -961,10 +920,12 @@ export class DeskView extends ItemView {
     };
     if (this.dayTab === "Events") { this.eventRows(el, day); if (!limit) this.button(el.createDiv({ cls: "bd-bar" }), "Add timed task", "plus", () => this.addEvent(day)); return; }
     if (this.dayTab === "To-Do") {
-      const on = all.filter((t) => t.date === day), late = isToday ? all.filter((t) => !t.done && t.date && t.date < day) : [];
+      const on = all.filter((t) => t.date === day), again = all.filter((t) => t.recurring && t.date !== day).map((t) => [t, this.plugin.work.on(t, day)] as const).filter(([, x]) => x === "done" || x === "coming"), late = isToday ? all.filter((t) => !t.done && t.date && t.date < day) : [];
       if (limit) this.addTask(el, "day", () => this.day, null, isToday ? "Add a task for today" : "Add a task for " + moment(day).format("D MMMM"));
-      if (!on.length && !late.length) this.empty(el, "No tasks for this date");
+      if (!on.length && !late.length && !again.length) this.empty(el, "No tasks for this date");
       cut(el, [...on.filter((t) => !t.done).sort((a, b) => (a.time ?? "99").localeCompare(b.time ?? "99")), ...(limit ? late : []), ...on.filter((t) => t.done)], { date: !!limit });
+      // Other days of a repeating task: done then, or still to come. They open the task.
+      for (const [t, x] of again.slice(0, limit || 99)) { const r = el.createDiv({ cls: "bd-row bd-task is-again" + (x === "done" ? " is-done" : "") }); setIcon(r.createSpan({ cls: "bd-icon", attr: { "aria-label": x === "done" ? "Done on this day" : "Comes again on this day" } }), x === "done" ? "circle-check" : "repeat"); const b = r.createEl("button", { cls: "bd-row-main" }); b.createSpan({ cls: "bd-row-title", text: t.title }); if (t.time) b.createSpan({ cls: "bd-row-note", text: t.time }); b.onclick = () => new TaskSheet(this.plugin, t.file).open(); }
       if (!limit && late.length) late.forEach((t, i) => { if (!i) el.createEl("h3", { text: "Late" }); this.taskRow(el, t); });
       return;
     }
@@ -1145,7 +1106,7 @@ export class DeskView extends ItemView {
       c.toggleClass("is-on", this.whose === n);
       c.onclick = (e) => this.personMenu(e, p, n);
     }
-    this.button(line, ppl.length ? "Add" : "Add people", "user-plus", () => new Ask(this.app, "Add someone to " + this.name(p), "Name", "Add", (n) => this.run(() => s.setPeople(p, (now) => [...now, n]))).open()).addClass("is-plain");
+    this.button(line, ppl.length ? "Add" : "Add people", "user-plus", () => new Ask(this.app, "Add someone to " + this.name(p), "Name", "Add", (n) => this.run(() => s.setPeople(p, (now) => [...now, n])), "", true).open()).addClass("is-plain");
     this.tabs(sheet, ["Overview", "Pages", "Plan", "History"] as ProjectTab[], this.tab, (t) => {
       this.tab = t;
       if (t === "History") this.run(() => this.plugin.history.flush());
@@ -1167,27 +1128,7 @@ export class DeskView extends ItemView {
         if (pages[0]) line("corner-down-right", "Pick up here", this.name(pages[0]), this.ago(pages[0].stat.mtime), () => void this.plugin.open(pages[0]));
         if (next) line("circle-arrow-right", "Next action", next.title, next.date ? moment(next.date).format("D MMM") : "", () => next.line === null ? new TaskSheet(this.plugin, next.file).open() : void this.plugin.open(next.file));
       }
-      const th = sheet.createDiv({ cls: "bd-section" });
-      th.createEl("h2", { text: this.whose ? `Tasks for ${this.whose}` : "Tasks" });
-      const sw = th.createDiv({ cls: "bd-switch", attr: { role: "group", "aria-label": "Show tasks as" } });
-      for (const [b, icon, label] of [[false, "list", "List"], [true, "columns-3", "Board"]] as [boolean, string, string][]) {
-        const x = this.iconButton(sw, icon, label, () => { this.asBoard = b; void this.render(); }); x.toggleClass("is-on", this.asBoard === b); x.setAttribute("aria-pressed", String(this.asBoard === b));
-      }
-      if (kids.length) { const all = this.iconButton(sw, "folder-tree", this.deepTasks ? "Only this project's own tasks" : "With the tasks of projects inside", () => { this.deepTasks = !this.deepTasks; void this.render(); }); all.toggleClass("is-on", this.deepTasks); all.setAttribute("aria-pressed", String(this.deepTasks)); }
-      const every = tasks, words = this.only[p.path] ?? "", fits: Record<string, (t: Task) => boolean> = { "Late": (t) => !!t.date && t.date < today() && !t.done, "This week": (t) => !!t.date && t.date <= moment().add(7, "days").format("YYYY-MM-DD") && !t.done, "Waiting for another task": (t) => !t.done && t.waits.some((w) => !s.tasks().find((x) => x.file.path === w.path && x.line === null)?.done), "Without a date": (t) => !t.date && !t.done, "Nobody has it": (t) => !t.who && !t.done };
-      const fit: ((t: Task) => boolean) | null = (fits[words] as ((t: Task) => boolean) | undefined) ?? (words.startsWith("@") ? (t: Task) => t.who === words.slice(1) : words.startsWith("#") ? (t: Task) => t.labels.includes(words.slice(1)) : words.startsWith("!") ? (t: Task) => t.level === words.slice(1) : null);
-      const sieve = this.iconButton(sw, "filter", fit ? "Showing: " + words.replace(/^[@#!]/, "") : "Show only", (e) => {
-        const m = new Menu(), add = (key: string, name: string, icon: string) => m.addItem((x) => x.setTitle(name).setIcon(icon).setChecked(words === key).onClick(() => { this.only[p.path] = words === key ? "" : key; void this.render(); }));
-        for (const k of Object.keys(fits)) add(k, k, k === "Late" ? "clock" : k === "Nobody has it" ? "user-plus" : k.startsWith("Waiting") ? "hourglass" : "calendar");
-        const who = [...new Set(every.map((t) => t.who).filter(Boolean))], tags = [...new Set(every.flatMap((t) => t.labels))].sort(), lv = LEVELS.filter(([k]) => every.some((t) => t.level === k));
-        if (who.length) m.addSeparator(); who.forEach((w) => add("@" + w, w === this.plugin.me ? "You" : w, "users")); if (lv.length) m.addSeparator(); lv.forEach(([k, l]) => add("!" + k, l, "flag")); if (tags.length) m.addSeparator(); tags.forEach((t) => add("#" + t, t, "tag"));
-        if (words) { m.addSeparator(); m.addItem((x) => x.setTitle("Show all").setIcon("list").onClick(() => { this.only[p.path] = ""; void this.render(); })); } m.showAtMouseEvent(e);
-      }); sieve.toggleClass("is-on", !!fit);
-      const some = fit ? every.filter(fit) : every;
-      this.iconButton(sw, "arrow-down-up", "Order", (e) => { const m = new Menu(); for (const [k, l] of [["date", "By date"], ["level", "By priority"], ["name", "By name"]] as ["date" | "level" | "name", string][]) m.addItem((x) => x.setTitle(l).setChecked(this.taskSort === k).onClick(() => { this.taskSort = k; void this.render(); })); m.showAtMouseEvent(e); });
-      if (fit) { const n = sheet.createDiv({ cls: "bd-only" }); n.createSpan({ text: `${some.length} of ${every.length} shown` }); n.createEl("button", { cls: "bd-link", text: "Show all" }).onclick = () => { this.only[p.path] = ""; void this.render(); }; }
-      if (this.asBoard) this.board(sheet, some, p);
-      if (!this.asBoard) this.list(sheet, some, p);
+      this.taskBlock(sheet, tasks, p, !!kids.length);
       const two = sheet.createDiv({ cls: "bd-two" }), l = two.createDiv(), r = two.createDiv();
       const k = this.section(l, "Projects inside", ["New", () => this.askProject(p)]);
       kids.forEach((x) => this.projectRow(k, x, 0, true));
@@ -1281,8 +1222,51 @@ export class DeskView extends ItemView {
     m.showAtMouseEvent(e);
   }
 
+  /** Tasks as a list or a board, with a sieve and an order: in a project, or all of them. */
+  private taskBlock(sheet: HTMLElement, tasks: Task[], p: TFile | null, deep = false) {
+    const key = p?.path ?? "", s = this.store, th = sheet.createDiv({ cls: "bd-section" });
+    th.createEl("h2", { text: this.whose ? `Tasks for ${this.whose}` : p ? "Tasks" : "Every project" });
+    const sw = th.createDiv({ cls: "bd-switch", attr: { role: "group", "aria-label": "Show tasks as" } });
+    for (const [b, icon, label] of [[false, "list", "List"], [true, "columns-3", "Board"]] as [boolean, string, string][]) {
+      const x = this.iconButton(sw, icon, label, () => { this.asBoard = b; void this.render(); }); x.toggleClass("is-on", this.asBoard === b); x.setAttribute("aria-pressed", String(this.asBoard === b));
+    }
+    if (deep) { const all = this.iconButton(sw, "folder-tree", this.deepTasks ? "Only this project's own tasks" : "With the tasks of projects inside", () => { this.deepTasks = !this.deepTasks; void this.render(); }); all.toggleClass("is-on", this.deepTasks); all.setAttribute("aria-pressed", String(this.deepTasks)); }
+    const every = tasks, words = this.only[key] ?? "", fits: Record<string, (t: Task) => boolean> = { "Late": (t) => !!t.date && t.date < today() && !t.done, "This week": (t) => !!t.date && t.date <= moment().add(7, "days").format("YYYY-MM-DD") && !t.done, "Waiting for another task": (t) => !t.done && t.waits.some((w) => !s.tasks().find((x) => x.file.path === w.path && x.line === null)?.done), "Without a date": (t) => !t.date && !t.done, "Nobody has it": (t) => !t.who && !t.done };
+    const fit: ((t: Task) => boolean) | null = (fits[words] as ((t: Task) => boolean) | undefined) ?? (words.startsWith("@") ? (t: Task) => t.who === words.slice(1) : words.startsWith("#") ? (t: Task) => t.labels.includes(words.slice(1)) : words.startsWith("!") ? (t: Task) => t.level === words.slice(1) : null);
+    const sieve = this.iconButton(sw, "filter", fit ? "Showing: " + words.replace(/^[@#!]/, "") : "Show only", (e) => {
+      const m = new Menu(), add = (key: string, name: string, icon: string) => m.addItem((x) => x.setTitle(name).setIcon(icon).setChecked(words === key).onClick(() => { this.only[key] = words === key ? "" : key; void this.render(); }));
+      for (const k of Object.keys(fits)) add(k, k, k === "Late" ? "clock" : k === "Nobody has it" ? "user-plus" : k.startsWith("Waiting") ? "hourglass" : "calendar");
+      const who = [...new Set(every.map((t) => t.who).filter(Boolean))], tags = [...new Set(every.flatMap((t) => t.labels))].sort(), lv = LEVELS.filter(([k]) => every.some((t) => t.level === k));
+      if (who.length) m.addSeparator(); who.forEach((w) => add("@" + w, w === this.plugin.me ? "You" : w, "users")); if (lv.length) m.addSeparator(); lv.forEach(([k, l]) => add("!" + k, l, "flag")); if (tags.length) m.addSeparator(); tags.forEach((t) => add("#" + t, t, "tag"));
+      if (words) { m.addSeparator(); m.addItem((x) => x.setTitle("Show all").setIcon("list").onClick(() => { this.only[key] = ""; void this.render(); })); } m.showAtMouseEvent(e);
+    }); sieve.toggleClass("is-on", !!fit);
+    const some = fit ? every.filter(fit) : every;
+    this.iconButton(sw, "arrow-down-up", "Order", (e) => { const m = new Menu(); for (const [k, l] of [["date", "By date"], ["level", "By priority"], ["name", "By name"]] as ["date" | "level" | "name", string][]) m.addItem((x) => x.setTitle(l).setChecked(this.taskSort === k).onClick(() => { this.taskSort = k; void this.render(); })); m.showAtMouseEvent(e); });
+    if (fit) { const n = sheet.createDiv({ cls: "bd-only" }); n.createSpan({ text: `${some.length} of ${every.length} shown` }); n.createEl("button", { cls: "bd-link", text: "Show all" }).onclick = () => { this.only[key] = ""; void this.render(); }; }
+    if (this.asBoard) this.board(sheet, some, p);
+    if (!this.asBoard) this.list(sheet, some, p);
+  }
+  private taskTab: "Coming up" | "Tasks" = "Coming up";
+  private allTasks(body: HTMLElement, el: HTMLElement) {
+    const tools = this.head(body, "All tasks"), s = this.store, w = this.plugin.work, all = s.tasks(), box = el.createDiv({ cls: "bd-alltasks" }), rank = (t: Task) => ({ urgent: 0, high: 1, normal: 2, low: 3 } as Record<string, number>)[t.level] ?? 4;
+    this.iconButton(tools, "timer", "Focus timer", () => w.focus()); this.iconButton(tools, "chart-no-axes-column", "Time log", () => new TimeSheet(this.plugin).open());
+    this.tabs(box, ["Coming up", "Tasks"], this.taskTab, (l) => { this.taskTab = l as "Tasks"; void this.render(true); });
+    if (this.taskTab === "Tasks") { this.taskBlock(box, all.filter((t) => !t.parent).sort((a, b) => this.taskSort === "level" ? rank(a) - rank(b) : this.taskSort === "name" ? a.title.localeCompare(b.title) : 0), null); return; }
+    this.addTask(box, "coming", () => today(), null, "Add a task for today");
+    const late = all.filter((t) => !t.done && t.date && t.date < today()); if (late.length) { const h = this.section(box, "Late", ["Move to today", () => void w.overdue()]); late.forEach((t) => this.taskRow(h, t)); }
+    let any = late.length; const often = new Set(all.filter((t) => t.recurring && !t.done && Array.from({ length: 14 }, (_, i) => w.on(t, moment().add(i + 1, "days").format("YYYY-MM-DD"))).filter((x) => x === "coming").length > 4)); // every day or nearly: said once, not on each day
+    for (let i = 0; i < 15; i++) {
+      const d = moment().add(i, "days").format("YYYY-MM-DD"), on = all.filter((t) => !t.done && t.date === d), more = all.filter((t) => t.recurring && !t.done && !often.has(t) && t.date !== d && w.on(t, d) === "coming"), at = this.events(d).filter((e) => e.icon !== "clock"); if (!on.length && !more.length && !at.length) continue; any++;
+      const h = this.section(box, i === 0 ? "Today" : i === 1 ? "Tomorrow" : moment(d).format("dddd, D MMMM")), line = (cls: string, icon: string, name: string, time: string, open: () => void) => { const b = h.createDiv({ cls: "bd-row" + cls }).createEl("button", { cls: "bd-row-main" }); setIcon(b.createSpan({ cls: "bd-row-icon" }), icon); b.createSpan({ cls: "bd-row-title", text: name }); if (time) b.createSpan({ cls: "bd-row-note", text: time }); b.onclick = open; };
+      for (const e of at) line("", e.icon, e.name, e.time, e.open);
+      on.sort((a, b) => (a.time ?? "99").localeCompare(b.time ?? "99")).forEach((t) => this.taskRow(h, t, { date: false }));
+      for (const t of more) line(" is-again", "repeat", t.title, t.time ?? "", () => new TaskSheet(this.plugin, t.file).open());
+    }
+    if (!any) this.empty(box, "Nothing planned for the next two weeks."); const rest = all.filter((t) => !t.done && !t.date).length; if (rest) box.createEl("button", { cls: "bd-link", text: `${rest} without a date` }).onclick = () => { this.taskTab = "Tasks"; this.only[""] = "Without a date"; void this.render(true); };
+  }
+
   /** Tasks in rows, grouped by how far they are. A task opens to its subtasks. */
-  private list(el: HTMLElement, tasks: Task[], p: TFile) {
+  private list(el: HTMLElement, tasks: Task[], p: TFile | null) {
     const box = el.createDiv({ cls: "bd-list" }), all = this.store.tasks();
     for (const [k, title, icon] of [["doing", "Doing", "circle-dot"], ["todo", "To do", "circle"], ["done", "Done", "circle-check"]] as [Status, string, string][]) {
       const own = tasks.filter((t) => t.status === k), shut = this.shut.has(k); if (!own.length && k !== "todo") continue;
@@ -1292,28 +1276,28 @@ export class DeskView extends ItemView {
       if (shut) continue;
       if (own.length) { const c = box.createDiv({ cls: "bd-list-row is-names", attr: { "aria-hidden": "true" } }); for (const n of ["Task", "Who", "Date", "Priority", ""]) c.createSpan({ text: n }); }
       own.forEach((t) => this.listRow(box, t, p, all, 0));
-      if (k === "todo") this.addTask(box, "p:" + p.path, () => null, p, "Add a task");
+      if (k === "todo") this.addTask(box, "p:" + (p?.path ?? ""), () => null, p, "Add a task");
     }
   }
-  private listRow(box: HTMLElement, t: Task, p: TFile, all: Task[], deep: number) {
+  private listRow(box: HTMLElement, t: Task, p: TFile | null, all: Task[], deep: number) {
     const kids = t.line === null && deep < 6 ? all.filter((x) => x.parent === t.file.path) : [], up = this.grown.has(t.file.path), r = box.createDiv({ cls: "bd-list-row" + (t.done ? " is-done" : "") });
     const n = r.createDiv({ cls: "bd-list-name" }); n.style.paddingLeft = deep * 24 + "px";
     if (kids.length) this.iconButton(n, up ? "chevron-down" : "chevron-right", (up ? "Hide" : "Show") + " subtasks of " + t.title, () => { if (up) this.grown.delete(t.file.path); else this.grown.add(t.file.path); void this.render(); }).addClass("bd-list-open"); else n.createSpan({ cls: "bd-list-open" });
     const c = this.iconButton(n, t.done ? "circle-check" : t.status === "doing" ? "circle-dot" : "circle", (t.done ? "Reopen " : "Finish ") + t.title, () => { c.disabled = true; this.setStatus(t, t.done ? "todo" : "done"); });
     const open = () => t.line === null ? new TaskSheet(this.plugin, t.file).open() : void this.plugin.open(t.file);
     const b = n.createEl("button", { cls: "bd-row-main" }); b.onclick = open;
-    if (t.ink) b.createDiv({ cls: "bd-ink" }).createEl("img", { attr: { src: this.app.vault.getResourcePath(t.ink), alt: t.title } }); else b.createSpan({ cls: "bd-row-title", text: t.title });
+    if (t.ink) b.createDiv({ cls: "bd-ink" }).createEl("img", { attr: { src: this.app.vault.getResourcePath(t.ink), alt: "Handwriting" } }); if (!t.ink || !/^Handwritten /.test(t.title)) b.createSpan({ cls: "bd-row-title", text: t.title });
     const marks: [string, string, string][] = [];
     if (kids.length) marks.push(["list-tree", `${kids.filter((x) => x.done).length}/${kids.length}`, "subtasks"]);
     if (t.steps[1]) marks.push(["square-check", `${t.steps[0]}/${t.steps[1]}`, "checklist"]);
     if (t.notes.length) marks.push(["paperclip", String(t.notes.length), "notes and files"]);
     if (t.talk) marks.push(["message-square", String(t.talk), "comments"]);
     const held = t.done ? 0 : t.waits.filter((w) => !all.find((x) => x.file.path === w.path && x.line === null)?.done).length; if (held) marks.push(["hourglass", String(held), held === 1 ? "task has to be finished first" : "tasks have to be finished first"]);
-    for (const x of t.labels.slice(0, 3)) marks.push(["tag", x, "label"]);
+    if (t.recurring) marks.push(["repeat", "", "Repeats"]); for (const x of t.labels.slice(0, 3)) marks.push(["tag", x, "label"]);
     for (const [i, x, l] of marks) { const m = b.createSpan({ cls: "bd-list-mark", attr: { "aria-label": `${x} ${l}` } }); setIcon(m.createSpan(), i); m.appendText(x); }
-    if (t.project && t.project !== p.path && !deep) b.createSpan({ cls: "bd-row-note", text: this.name(this.file(t.project)!) });
+    if (t.project && t.project !== p?.path && !deep) b.createSpan({ cls: "bd-row-note", text: this.name(this.file(t.project)!) });
     const cell = (cls: string, label: string, text: string, act: (e: MouseEvent) => void) => { const q = r.createEl("button", { cls: "bd-list-cell " + cls, attr: { "aria-label": `${label}: ${text || "none"}. Change` } }); q.setText(text || "–"); if (t.line === null) q.onclick = act; else q.onclick = open; return q; };
-    cell("is-who", "Who", t.who === this.plugin.me && t.who ? "You" : t.who, (e) => { const m = new Menu(); for (const w of this.store.people(p)) m.addItem((x) => x.setTitle(w).setChecked(w === t.who).onClick(() => this.run(() => this.store.assign(t.file, w === t.who ? "" : w)))); m.addItem((x) => x.setTitle("Someone else").setIcon("user-plus").onClick(() => new Ask(this.app, "Who is this for?", "Name", "Assign", (w) => this.run(() => this.store.assign(t.file, w))).open())); m.showAtMouseEvent(e); });
+    cell("is-who", "Who", t.who === this.plugin.me && t.who ? "You" : t.who, (e) => { const m = new Menu(); for (const w of p ? this.store.people(p) : [...new Set([this.plugin.me, ...this.store.tasks().map((x) => x.who)].filter(Boolean))]) m.addItem((x) => x.setTitle(w).setChecked(w === t.who).onClick(() => this.run(() => this.store.assign(t.file, w === t.who ? "" : w)))); m.addItem((x) => x.setTitle("Someone else").setIcon("user-plus").onClick(() => new Ask(this.app, "Who is this for?", "Name", "Assign", (w) => this.run(() => this.store.assign(t.file, w))).open())); m.showAtMouseEvent(e); });
     cell("is-date" + (t.date && t.date < today() && !t.done ? " is-late" : ""), "Date", t.date ? moment(t.date).format("D MMM") : "", (e) => { const m = new Menu(); for (const [l, d] of [["Today", 0], ["Tomorrow", 1], ["In a week", 7]] as [string, number][]) m.addItem((x) => x.setTitle(l).onClick(() => this.run(() => this.store.setDate(t.file, moment().add(d, "day").format("YYYY-MM-DD"))))); m.addItem((x) => x.setTitle("Another day").setIcon("calendar").onClick(open)); if (t.date) m.addItem((x) => x.setTitle("No date").onClick(() => this.run(() => this.store.setDate(t.file, null)))); m.showAtMouseEvent(e); });
     const l = cell("is-level bd-level is-" + (t.level || "none"), "Priority", LEVELS.find(([k]) => k === t.level)?.[1] ?? "", (e) => { const m = new Menu(); for (const [k, x] of LEVELS) m.addItem((i) => i.setTitle(x).setIcon("flag").setChecked(k === t.level).onClick(() => this.run(() => this.store.setLevel(t.file, k)))); if (t.level) m.addItem((i) => i.setTitle("None").onClick(() => this.run(() => this.store.setLevel(t.file, "")))); m.showAtMouseEvent(e); });
     if (t.level) { const f = createSpan(); setIcon(f, "flag"); l.prepend(f); }
@@ -1321,7 +1305,7 @@ export class DeskView extends ItemView {
     if (up) kids.forEach((x) => this.listRow(box, x, p, all, deep + 1));
   }
 
-  private board(el: HTMLElement, tasks: Task[], p: TFile) {
+  private board(el: HTMLElement, tasks: Task[], p: TFile | null) {
     const cols: [Status, string][] = [["todo", "To do"], ["doing", "Doing"], ["done", "Done"]];
     const g = el.createDiv({ cls: "bd-kanban" });
     const me = this.plugin.me;
@@ -1335,7 +1319,7 @@ export class DeskView extends ItemView {
         const card = c.createDiv({ cls: "bd-kcard" + (t.done ? " is-done" : ""), attr: { draggable: String(t.line === null) } });
         card.ondragstart = (e) => e.dataTransfer?.setData("text/bd", String(tasks.indexOf(t)));
         const b = card.createEl("button", { cls: "bd-kcard-main" });
-        if (t.ink) b.createDiv({ cls: "bd-ink" }).createEl("img", { attr: { src: this.app.vault.getResourcePath(t.ink), alt: t.title } }); else b.createDiv({ cls: "bd-kcard-title", text: t.title });
+        if (t.ink) b.createDiv({ cls: "bd-ink" }).createEl("img", { attr: { src: this.app.vault.getResourcePath(t.ink), alt: "Handwriting" } }); if (!t.ink || !/^Handwritten /.test(t.title)) b.createDiv({ cls: "bd-kcard-title", text: t.title });
         const bits = [LEVELS.find(([k]) => k === t.level)?.[1] ?? "", t.date ? moment(t.date).format("D MMM") : "", t.who ? (t.who === me ? "You" : t.who) : "", t.notes.length ? `${t.notes.length} ${t.notes.length > 1 ? "notes" : "note"}` : "", t.steps[1] ? `${t.steps[0]}/${t.steps[1]}` : "", ...t.labels, !t.done && t.waits.some((w) => !this.store.tasks().find((x) => x.file.path === w.path && x.line === null)?.done) ? "Waiting" : ""].filter(Boolean);
         if (bits.length) b.createDiv({ cls: "bd-under" + (t.date && t.date < today() && !t.done ? " is-late" : ""), text: bits.join(" · ") });
         b.onclick = () => t.line === null ? new TaskSheet(this.plugin, t.file).open() : void this.plugin.open(t.file);
@@ -1346,7 +1330,7 @@ export class DeskView extends ItemView {
           m.showAtMouseEvent(e);
         });
       }
-      if (k === "todo") this.addTask(c, "k:" + p.path, () => null, p, "Add a task");
+      if (k === "todo") this.addTask(c, "k:" + (p?.path ?? ""), () => null, p, "Add a task");
     });
   }
 
@@ -1579,7 +1563,7 @@ export class DeskView extends ItemView {
     const tools = h.createDiv({ cls: "bd-section-tools" }), g = el.createDiv({ cls: "bd-notes" });
     const change = (w: (now: string[]) => string[]) => this.run(async () => { await s.setCards(f, w); await fill(); });
     const add = (c: string) => change((now) => [...now, c]);
-    this.iconButton(tools, "sticky-note", "New card", () => new CardSheet(this.app, "", add).open());
+    this.iconButton(tools, "sticky-note", "New card", () => new CardSheet(this.app, "", add, true).open());
     this.iconButton(tools, "pen-line", "Write a card by hand", () => new InkPad(this.app, "Write a card by hand", (svg, label) => this.run(async () => { const i = await s.ink(svg); add((label ? label + "\n" : "") + `![[${i.path}]]`); })).open());
     this.iconButton(tools, "image", "Picture on a card", () => {
       const i = createEl("input", { type: "file", attr: { accept: "image/*" } });
@@ -1637,7 +1621,7 @@ export class DeskView extends ItemView {
   private meeting(body: HTMLElement, el: HTMLElement, f: TFile) {
     const s = this.store, p = s.projectOf(f), fm = s.fm(f);
     const tools = this.head(body, this.name(f), () => this.go("meetings"), [s.daysOf(f).map((d, _, all) => moment(d).format(all.length > 1 ? "ddd D MMM" : "dddd D MMMM")).join(", "), fm.time, p && this.trailName(p)].filter(Boolean).join(" · "));
-    this.iconButton(tools, "circle-check", "Task from this meeting", () => { const i = el.querySelector<HTMLInputElement>(".bd-meet-low .bd-add input"); i?.scrollIntoView({ block: "center" }); i?.focus(); });
+    this.iconButton(tools, "circle-check", "Task from this meeting", () => { const i = el.querySelector<HTMLTextAreaElement>(".bd-meet-low .bd-add textarea"); i?.scrollIntoView({ block: "center" }); i?.focus(); });
     this.button(tools, "Follow-up", "calendar-plus", () => this.askMeeting(p, today(), f));
     this.iconButton(tools, "ellipsis", "More for this meeting", (e) => {
       const m = new Menu(), add = (t: string, i: string, w: () => void) => m.addItem((x) => x.setTitle(t).setIcon(i).onClick(w));
@@ -1675,7 +1659,7 @@ export class DeskView extends ItemView {
       name.onkeydown = (e) => { if (e.key === "Enter") name.blur(); };
       name.onchange = () => { const n = name.value.replace(/[\\/:*?"<>|#^[\]]/g, " ").trim(), date = /^\d{4}-\d\d-\d\d /.exec(f.basename)?.[0] ?? ""; if (!n || n === this.name(f)) { name.value = this.name(f); return; } this.run(async () => { await this.app.fileManager.renameFile(f, `${f.parent!.path}/${date}${n}.md`); this.item = f.path; void this.render(); }); };
       const tk = low.createDiv({ cls: "bd-meet-tasks" });
-      this.addTask(tk, "m:" + f.path, () => null, p, "Add a task", f);
+      this.addTask(tk, "m:" + f.path, () => null, p, "Add a task", f, true);
       s.tasks().filter((x) => (x.line !== null && x.file.path === f.path) || (x.line === null && s.resolve(s.fm(x.file).from, x.file.path)?.path === f.path)).forEach((x) => this.taskRow(tk, x, { project: x.project !== (p?.path ?? null) }));
       const prev = s.resolve(fm.after, f.path);
       if (prev) { const r = low.createDiv({ cls: "bd-form" }); r.createEl("label", { text: "Follows" }); r.createEl("button", { cls: "bd-link", text: this.name(prev) }).onclick = () => this.go("meetings", prev.path); }

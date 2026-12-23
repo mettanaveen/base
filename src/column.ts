@@ -1,5 +1,7 @@
 import { PageWords } from "./pagewords";
-import { ChooseTools, type Known } from "./choose";
+import { PenView, type Tool } from "./pen/view";
+import { ChooseTools, FOOT, Known, inOrder, runTool, stripOf, toolNamed } from "./choose";
+import { LIGHTS, awake, canRead, copyPicture, countWords, isTyped, light, readAloud, setLight } from "./extras";
 import { RecordingsSheet } from "./recordings";
 import { App, FileView, addIcon, MarkdownView, Menu, Modal, Notice, Platform, TFile, View, WorkspaceLeaf, loadPdfJs, setIcon } from "obsidian";
 import { between, caretAt } from "./select";
@@ -47,7 +49,7 @@ export class Column {
 
   static kind(v: View | undefined): Kind | null {
     const t = v?.getViewType();
-    return t === "goodobsidian-view" ? "notebook" : t === "pdf" ? "pdf" : t === "markdown" ? "note" : t === "excalidraw" ? "board" : null;
+    return t === "goodobsidian-view" || t === "base-desk-pen" ? "notebook" : t === "pdf" ? "pdf" : t === "markdown" ? "note" : t === "excalidraw" ? "board" : null;
   }
 
   sync() {
@@ -130,7 +132,7 @@ export class Column {
     else if (kind === "pdf") this.pdf(col, v, file);
     else if (kind === "board") stop = this.board(col, v, file);
     else this.note(col, v as MarkdownView, file);
-    this.chosen(col, v);
+    this.chosen(col, v, kind);
     const foot = this.foot(v, kind, file);
     els.push(foot.el);
     foot.update();
@@ -140,17 +142,23 @@ export class Column {
   }
 
   /** The tools of the last page, for the sheet that chooses them, and the rows under More. */
-  private known: { here: Known[]; more: Known[] } | null = null; private under = new Map<View, () => Row[]>();
+  private known: { here: Known[]; more: Known[]; kind: string } | null = null; private under = new Map<View, () => Row[]>();
   /** Draws every column anew. */
   again() { for (const v of [...this.on.keys()]) this.drop(v); this.sync(); }
-  choose() { if (!this.known) { new Notice("Open a notebook, PDF or note first. Then its tools can be chosen."); return; } new ChooseTools(this.plugin, "page", this.known.here, this.known.more).open(); }
-  private chosen(col: HTMLElement, v: View) {
-    const s = this.plugin.settings, here: Known[] = [], fixed = ["Back to Desk", "More"], all = [...col.querySelectorAll<HTMLElement>("button.bd-t:not(.bd-paper-tool)")];
-    for (const b of all) { const name = b.getAttribute("aria-label") ?? ""; if (!name || fixed.includes(name)) continue; if (!here.some((k) => k.name === name)) here.push({ icon: b.dataset.icon ?? "", name }); if (s.toolsOff.includes(name)) b.addClass("bd-off"); }
+  choose() { if (!this.known) { new Notice("Open a notebook, PDF or note first. Then its tools can be chosen."); return; } new ChooseTools(this.plugin, "page", this.known.here, this.known.more, this.known.kind).open(); }
+  private chosen(col: HTMLElement, v: View, kind: string) {
+    const p = this.plugin, s = stripOf(p, kind), here: Known[] = [], fixed = ["Back to Desk"], low = col.querySelector<HTMLElement>(":scope > .bd-tools-low"), all = [...col.querySelectorAll<HTMLElement>("button.bd-t:not(.bd-paper-tool)")], by = new Map<string, HTMLElement[]>(); let foot = false;
+    for (const b of all) { const name = b.getAttribute("aria-label") ?? ""; if (!name || fixed.includes(name)) continue; if (!foot && low?.contains(b)) { foot = true; here.push({ icon: "", name: FOOT }); } by.set(name, [...(by.get(name) ?? []), b]); if (!here.some((k) => k.name === name)) here.push({ icon: b.dataset.icon ?? "", name }); if (s.off.includes(name) && name !== "More") b.addClass("bd-off"); }
     const rows = this.under.get(v), at = all.find((b) => b.getAttribute("aria-label") === "More"), more: Known[] = [];
-    if (rows && at) for (const [icon, name] of rows()) if (icon !== "link" && icon !== "circle" && icon !== "circle-check" && !["Choose tools", "This file"].includes(name) && !here.some((k) => k.name === name)) more.push({ icon, name });
-    if (rows && at) for (const k of more) if (s.toolsOn.includes(k.name)) { const b = this.button(col, k.icon, k.name, () => rows().find((r) => r[1] === k.name)?.[2]()); at.before(b); }
-    this.known = { here, more };
+    if (rows) for (const [icon, name] of rows()) if (icon !== "link" && icon !== "circle" && icon !== "circle-check" && !["Choose tools", "This file"].includes(name) && !here.some((k) => k.name === name)) more.push({ icon, name });
+    const put = (b: HTMLElement, key: string) => { if (at) at.before(b); else if (low) low.before(b); by.set(key, [b]); };
+    if (rows) for (const k of more) if (s.on.includes(k.name)) put(this.button(col, k.icon, k.name, () => rows().find((r) => r[1] === k.name)?.[2]()), k.name);
+    for (const id of s.on) if (id.includes(":")) { const k = toolNamed(p, id); if (k && !by.has(k.name)) put(this.button(col, k.icon, k.name, () => { p.app.workspace.setActiveLeaf((v as any).leaf, { focus: true }); runTool(p, id); }), id); }
+    if (s.order.length && low) {
+      const now = [...here.map((k) => k.name)], i = now.indexOf(FOOT), m = now.indexOf("More"), extra = [...by.keys()].filter((n) => !now.includes(n)); now.splice(m >= 0 ? m : i < 0 ? now.length : i, 0, ...extra); let down = false; for (const n of inOrder(now, s.order)) { if (n === FOOT) { down = true; continue; } for (const b of by.get(n) ?? []) if (b.parentElement === col || b.parentElement === low) { if (down) low.append(b); else low.before(b); } } }
+    low?.toggleClass("bd-off", ![...low.children].some((b) => !b.hasClass("bd-off")));
+    col.addEventListener("contextmenu", (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>("button.bd-t"), name = b?.getAttribute("aria-label") ?? ""; if (!b || (e as PointerEvent).pointerType === "touch" || (e as PointerEvent).pointerType === "pen") return; e.preventDefault(); const m = new Menu(); if (name && name !== "More" && !fixed.includes(name)) m.addItem((i) => i.setTitle(`Hide ${name}`).setIcon("eye-off").onClick(() => { const id = s.on.find((x) => x === name || (x.includes(":") && toolNamed(p, x)?.name === name)), c = id ? { on: s.on.filter((x) => x !== id) } : { off: [...s.off, name] }, own = p.settings.strips[kind]; void p.set(own ? { strips: { ...p.settings.strips, [kind]: { ...own, ...c } } } : { ...(c.on ? { toolsOn: c.on } : { toolsOff: c.off }) }, false).then(() => this.again()); })); m.addItem((i) => i.setTitle("Choose tools").setIcon("sliders-horizontal").onClick(() => this.choose())); m.showAtMouseEvent(e); });
+    this.known = { here, more, kind };
   }
   private flipFoot() { void this.plugin.set({ foot: !this.plugin.settings.foot }, false).then(() => document.body.toggleClass("bd-nofoot", !this.plugin.settings.foot)); }
   // ---- pages side by side, side notes, footnotes ----
@@ -228,9 +236,9 @@ export class Column {
     for (const [icon, label] of [["bd-nib", "Pen"], ["eraser", "Eraser"]]) { const b = this.button(col, icon, label, () => {}); b.addClass("bd-paper-tool"); }
   }
   private mic(col: HTMLElement, v: FileView) {
-    const side = this.side, flags = this.flags.get(v)!; let box: VoiceBox | null = null;
+    const side = this.side, flags = this.flags.get(v)!; let box: VoiceBox | null = null, at = 0;
     const done = () => { box = null; b.removeClass("is-on"); };
-    const b = this.button(col, "mic", "Voice note", () => { if (box) { box.close(); return; } box = new VoiceBox(this.plugin, v.containerEl, () => side.voices(), (path) => side.voice(path), done, { get: (path) => side.words(path), set: (path, t) => side.spoken(path, t) }, { count: () => side.allVoices(), open: () => { const f = v.file; if (f) new RecordingsSheet(this.plugin, f, (n) => this.pages(v, v.getViewType() === "pdf" ? "pdf" : "notebook").go(n)).open(); } }); b.addClass("is-on"); });
+    const b = this.button(col, "mic", "Voice note", () => { if (box) { box.close(); return; } box = new VoiceBox(this.plugin, v.containerEl, () => side.voices(), (path) => side.voice(path), done, { get: (path) => side.words(path), set: (path, t) => side.spoken(path, t) }, { count: () => side.allVoices(), open: () => { const f = v.file; if (f) new RecordingsSheet(this.plugin, f, (n) => this.pages(v, v.getViewType() === "pdf" ? "pdf" : "notebook").go(n)).open(); } }, v instanceof PenView ? { begin: () => { at = v.pageNow - 1; v.things.recording = true; }, end: () => { v.things.recording = false; }, made: (path, from, len) => v.things.recorded(path, from, len, Math.min(at, v.pageCount - 1)), play: (path, a) => v.things.follows(path, a), quiet: () => v.things.silent() } : undefined); b.addClass("is-on"); });
     flags.push([b, () => { b.toggleClass("has-voice", side.allVoices() > 0); return !!box; }]); this.onDrop(v, () => box?.close());
   }
   private lit(v: View) { for (const [b, on] of this.flags.get(v) ?? []) b.toggleClass("is-on", on()); }
@@ -358,8 +366,12 @@ export class Column {
         ...(p.connect.fits(file) ? [["bd-related", "Related from other areas", () => void openRelated(p, file)] as Row] : []),
         ...own(),
         ...p.store.papersOf(p.store.bookOf(file) ?? file).slice(0, 6).map((x) => ["link", p.store.name(x), () => void p.openFile(x)] as Row),
+        ...(canRead() ? [["volume-2", "Read aloud", () => void this.words(v, file).then((x) => { if (x) readAloud(p, x.text, x.name); })] as Row] : []),
+        ...(isTyped(v) || file.extension === "pdf" ? [["whole-word", "Count the words", () => void this.words(v, file).then((x) => { if (x) countWords(x.text, p.select.words() ? "In what you selected" : x.name); })] as Row] : []),
+        ...(file.extension === "pdf" || v instanceof PenView ? [["images", "Copy this page as a picture", () => void copyPicture(v, v instanceof PenView ? v.pageNow : this.pages(v, "pdf").at).catch((e) => new Notice((e as Error).message + "."))] as Row] : []),
+        ...(awake.can() ? [["lamp-desk", "Keep the screen on", () => void awake.flip(), awake.on] as Row] : []),
         ["briefcase", "All tools", () => p.eachDesk((d) => d.toolBox())],
-        ["file-cog", "This file", () => { const m = new Menu(), at = b.getBoundingClientRect(); fileOptions(p, m, v, file, v.leaf); m.showAtPosition({ x: at.right + 6, y: at.top }); }],
+        ["file-cog", "This file", () => { const m = new Menu(), at = b.getBoundingClientRect(); fileOptions(p, m, v, file, v.leaf); m.showAtPosition({ x: p.settings.stripRight ? at.left - 250 : at.right + 6, y: at.top }); }],
         ["sliders-horizontal", "Choose tools", () => this.choose()],
       ] as Row[];
     };
@@ -369,7 +381,7 @@ export class Column {
   private low(col: HTMLElement, v: FileView, file: TFile, own: () => Row[] = () => [], stick?: () => void, tr?: () => void, talk?: () => void) {
     const p = this.plugin, low = col.createDiv({ cls: "bd-tools-low" });
     this.rows(low, "sparkles", "AI", () => [["message-circle-question-mark", "Ask about this page", () => void this.ask(v, file)], ["list-checks", "Quiz me on this page", () => void this.words(v, file).then((w) => { const at = this.pages(v, Column.kind(v)!); return openQuiz(p, p.store.bookOf(file) ?? file, p.store.name(file) + (at.of > 1 ? `, page ${at.at}` : ""), w?.text ?? ""); })], ["languages", "Translate this page", () => void this.words(v, file).then((w) => { if (w) this.plugin.translate.show(w.text.slice(0, 8000)); })], ["pilcrow", "Main points of this page", () => void this.ask(v, file, "Give me the main points of this page, short.")],
-      ...(file.extension === "pdf" ? [["layout-grid", "Ask, with the pages I choose", () => new AskPages(p, v, file, this.pages(v, "pdf").at).open()] as Row] : []), ["graduation-cap", "Explain it simply", () => void this.ask(v, file, "Explain this page in simple words.")], ...own()]);
+      ...(file.extension === "pdf" || v instanceof PenView ? [["layout-grid", "Ask, with the pages I choose", () => new AskPages(p, v, file, v instanceof PenView ? v.pageNow : this.pages(v, "pdf").at).open()] as Row] : []), ["graduation-cap", "Explain it simply", () => void this.ask(v, file, "Explain this page in simple words.")], ...own()]);
     this.button(low, "messages-square", "Chat", talk ?? (() => void p.openChat()));
     this.button(low, "languages", "Translate", tr ?? (() => p.translate.show(p.select.words())));
     this.button(low, "calculator", "Calculator", () => p.calculator());
@@ -401,7 +413,27 @@ export class Column {
   }
 
   /** A notebook: FineNotes' own bar stays underneath, unseen, and these press its buttons, so its menus open in the right place. */
+  /** The tools of our own pen. */
+  private own(col: HTMLElement, v: PenView, file: TFile): () => void {
+    const p = this.plugin, book = p.store.bookOf(file), marks: [HTMLButtonElement, Tool[]][] = [];
+    this.button(col, "chevron-left", "Back to Desk", () => void p.openDesk());
+    const tool = (icon: string, label: string, t: Tool, card = "") => { const b = this.button(col, icon, label, () => { this.card?.remove(); this.card = null; const had = marks.find((m) => m[0] === b)![1].includes(v.tool); if (!had) v.take(t); else if (card) v.card(card, b); }, !!card); marks.push([b, t === "eraser" ? ["eraser", "part"] : [t]]); };
+    tool("bd-nib", "Pen", "pen", "pen"); tool("highlighter", "Highlighter", "marker", "marker"); tool("eraser", "Eraser", "eraser", "eraser"); tool("lasso", "Lasso", "lasso", "lasso"); tool("case-sensitive", "Text box", "text"); tool("shapes", "Shapes", "shape", "shape"); if (book) { this.cropper(col, v, file, ".bp-paper"); tool("hand", "Move the page", "hand"); }
+    const undo = this.button(col, "undo-2", "Undo", () => v.back()), redo = this.button(col, "redo-2", "Redo", () => v.again());
+    const card = (icon: string, label: string, key: string) => { const b = this.button(col, icon, label, () => v.card(key, b), true); return b; };
+    card("square-plus", "Add", "add"); this.flags.get(v)!.push([this.button(col, "layout-grid", "Pages", () => v.things.strip()), () => v.things.stripOpen]);
+    this.beside3(col, v, !!book); this.button(col, "panel-right-dashed", "Page margin", () => v.things.margin("side"));
+    const at = () => col.querySelector<HTMLElement>('[aria-label="More"]') ?? col;
+    this.more(col, v, file, () => [...this.room4(v, ["All pages, large", () => v.things.strip(true)]), ["layers", "Layers", () => v.card("layers", at())], ["notebook-text", "Paper", () => v.card("paper", at())], ["pointer", "Finger draws", () => v.flipFinger(), v.fingers], ...v.things.rows().filter((r) => r[0] !== "Find").map(([n, i, f]) => [i, n, f] as Row)], () => v.things.find());
+    if (book) this.pick(col, v, file);
+    if (book) this.rows(col, "bd-fit", "Page size", () => [["", "Fit width", () => v.fit(1)], ["", "Whole page", () => v.fit(0)], ["", "150%", () => v.fit(1.5)], ["", "200%", () => v.fit(2)]]); else this.rows(col, "tag", "Project and tasks", () => [...this.jobs(file), ["briefcase", "Project", () => p.eachDesk((d) => d.chooseProject(file))], ["tag", "Add a tag", () => new Ask(p.app, "Add a tag", "exam, lecture 3 …", "Add", (t) => { v.set = { ...v.set, tags: [...new Set([...(v.set.tags ?? []), ...t.split(",").map((x) => x.trim().replace(/^#/, "").replace(/\s+/g, "-")).filter(Boolean)])] }; v.newLook(); }).open()],
+      ...(v.set.tags ?? []).map((t) => ["x", "Remove " + t, () => { const left = v.set.tags!.filter((x) => x !== t); v.set = { ...v.set, tags: left.length ? left : undefined }; v.newLook(); }] as Row)]);
+    this.mic(col, v); this.low(col, v, file, () => [["image", "Ask with a picture of this page", () => void v.things.image(v.pageNow - 1, 1400).then(async (c) => (await p.openChat()).attach({ name: `${p.store.name(file)}, page ${v.pageNow}`, image: c.toDataURL("image/jpeg", 0.85) }))]], () => v.things.note(), () => p.translate.show(""), () => void p.openChat());
+    const look = () => { for (const [b, t] of marks) { const on = t.includes(v.tool); if (b.hasClass("is-on") !== on) { b.toggleClass("is-on", on); b.setAttribute("aria-pressed", String(on)); } } const [a, z] = v.can; undo.disabled = !a; redo.disabled = !z; this.lit(v); };
+    v.onState = look; look(); return () => { v.onState = null; v.shut(); };
+  }
   private ink(col: HTMLElement, v: FileView, file: TFile): () => void {
+    if (v instanceof PenView) return this.own(col, v, file);
     const p = this.plugin, view = v as any, app = p.app as any;
     const theirs = (item: string) => v.containerEl.querySelector<HTMLButtonElement>(`.goodobsidian-toolbar [data-item="${item}"]`);
     const press = (item: string) => () => theirs(item)?.click();
@@ -523,7 +555,7 @@ export class Column {
       if (!app.commands.executeCommandById("obsidian-excalidraw-plugin:excalidraw-autocreate-and-embed-new-tab")) p.make("board", p.store.homeOf(file));
     });
     this.button(col, "chevron-left", "Back to Desk", () => void p.openDesk());
-    if (byHand()) this.button(col, "bd-nib", "Write by hand here", () => run(FINE + ":handwrite-here"));
+    if (byHand() || p.newPen.on) this.button(col, "bd-nib", "Write by hand here", () => p.newPen.on ? void edit().then(() => p.newPen.sketch(v)) : run(FINE + ":handwrite-here"));
     this.rows(col, "case-sensitive", "Text", () => [ed("heading-1", "Title", "set-heading-1"), ed("heading-2", "Heading", "set-heading-2"), ed("heading-3", "Small heading", "set-heading-3"), ed("pilcrow", "Plain text", "set-heading-0"),
       ed("bold", "Bold", "toggle-bold"), ed("italic", "Italic", "toggle-italics"), ed("highlighter", "Highlight", "toggle-highlight"), ed("strikethrough", "Strike through", "toggle-strikethrough"),
       ed("list", "List", "toggle-bullet-list"), ed("list-ordered", "Numbered list", "toggle-numbered-list"), ed("list-checks", "Checklist", "toggle-checklist-status"), ed("quote", "Quote", "toggle-blockquote")]);
@@ -569,7 +601,7 @@ export class Column {
     this.button(col, "panel-right-dashed", "Page margin", () => void this.writeOn(v, file, "pen", "right"));
     this.more(col, v, file, () => [...this.jobs(file), ...(byHand() ? [] : [["bd-nib", "Write by hand", go("pen")] as Row]), ...this.room4(v, ["Go to a page", goTo])], find);
     this.selecting(col, v);
-    this.rows(col, "bd-fit", "Page size", () => [["", "Fit width", size("page-width")], ["", "Whole page", size("page-fit")], ["", "150%", size("1.5")], ["", "200%", size("2")], ["mouse-pointer-click", "Tap the edges to turn pages", () => p.app.saveLocalStorage("base-desk-edges", p.app.loadLocalStorage("base-desk-edges") ? null : "on"), !!p.app.loadLocalStorage("base-desk-edges")]]);
+    this.rows(col, "bd-fit", "Page size", () => [["", "Fit width", size("page-width")], ["", "Whole page", size("page-fit")], ["", "150%", size("1.5")], ["", "200%", size("2")], ["mouse-pointer-click", "Tap the edges to turn pages", () => p.app.saveLocalStorage("base-desk-edges", p.app.loadLocalStorage("base-desk-edges") ? null : "on"), !!p.app.loadLocalStorage("base-desk-edges")], ...LIGHTS.map(([k, n]) => [k === "night" ? "moon" : k ? "sunset" : "sun", n, () => setLight(p, k), light(p) === k] as Row)]);
     this.edges(v);
     this.mic(col, v);
     this.low(col, v, file);
@@ -644,6 +676,11 @@ export class Column {
     const p = this.plugin;
     let text = p.select.words(), name = p.store.name(file);
     if (!text && v instanceof MarkdownView) text = v.getViewData();
+    if (!text && v instanceof PenView) {
+      const g = v.pages[v.pageNow - 1], back = g?.pdf ? v.backOf(g) : null; name += ", page " + v.pageNow;
+      text = [back ? await back.words(g.pdf!).catch(() => "") : "", ...(g?.items ?? []).map((x) => ("text" in x ? x.text : x.t === "table" ? x.cells.map((r) => r.join(", ")).join("\n") : "")), g?.read ?? ""].filter((x) => x?.trim()).join("\n\n");
+      if (!text) { new Notice("No text on this page yet. More, Writing to text reads your handwriting."); return null; }
+    }
     if (!text && Column.kind(v) === "notebook") {
       const page = (v as any).surface?.document?.pages?.[(v as any).surface.currentPage];
       const own = (page?.textBoxes ?? []).map((b: any) => b.text ?? "").join("\n"), read: string = (v as any).noteBody ?? "", bg = page?.backdrop;
@@ -740,7 +777,7 @@ export class Column {
 }
 
 /** Obsidian's own menu for a page. Some pages add the file's entries by themselves; asking again would list them twice. */
-function fileOptions(p: BaseDesk, m: Menu, v: View, file: TFile, leaf: WorkspaceLeaf) {
+export function fileOptions(p: BaseDesk, m: Menu, v: View, file: TFile, leaf: WorkspaceLeaf) {
   let had = false; const w = p.app.workspace, r = w.on("file-menu", (x) => { if (x === m) had = true; });
   try { v.onPaneMenu(m, "more-options"); } finally { w.offref(r); }
   if (!had) w.trigger("file-menu", m, file, "more-options", leaf);
@@ -755,7 +792,7 @@ function keepPlace(app: App, path: string, at: number, of: number) {
 /** Places that came from another device. */
 export const putPlaces = (app: App, all: Record<string, [number, number]>) => app.saveLocalStorage(PLACE, all);
 
-class GoTo extends Modal {
+export class GoTo extends Modal {
   constructor(p: BaseDesk, private g: { at: number; of: number; go: (n: number) => void }, private marks: number[]) { super(p.app); }
   onOpen() {
     this.titleEl.setText("Go to a page"); this.modalEl.addClass("bd-goto");

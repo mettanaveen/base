@@ -2,6 +2,8 @@ import { App, TFile, loadPdfJs } from "obsidian";
 import type { Engines } from "./engines";
 import { EXCAL } from "./engines";
 import type { Kind } from "./data";
+import { read } from "./pen/ink";
+import { thumb } from "./pen/thumb";
 
 const W = 280, KEEP = 90;
 
@@ -68,6 +70,7 @@ export class Previews {
 
   /** FineNotes draws a page wherever its notebook is embedded; borrow that picture. */
   async notebook(file: TFile, page = 1, width = W): Promise<string | null> {
+    if (file.extension === "basepen") return thumb(this.app, read(await this.app.vault.cachedRead(file)), page, Math.round(width * 1.6));
     const make = (this.app as any).embedRegistry?.embedByExtension?.md;
     if (!make) return null;
     const box = document.body.createDiv({ cls: "bd-offstage" });

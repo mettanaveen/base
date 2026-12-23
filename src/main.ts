@@ -1,11 +1,12 @@
+import { TimeSheet, Work } from "./work";
 import { Asker } from "./asker";
 import { DeviceEar } from "./live";
 import { Connect, openRelated } from "./connect";
 import { Calendars, CalSettings } from "./cal";
 import { openVocabulary } from "./study";
 import { drawIcons } from "./icons";
-import { moment, ItemView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf, normalizePath, setIcon , MarkdownView, debounce } from "obsidian";
-import { Store } from "./data";
+import { moment, ItemView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf, normalizePath, setIcon, MarkdownView, debounce, Menu, View } from "obsidian";
+import { Store, readTaskSettings, today } from "./data";
 import { Recorder } from "./recorder";
 import { DeskView, VIEW, chooseRail } from "./view";
 import { tips } from "./tips";
@@ -18,20 +19,27 @@ import { Previews } from "./previews";
 import { AI, AISettings, AI_DEFAULTS, PROVIDERS } from "./ai";
 import { CHAT, ChatView, PickFile, PickText } from "./chat";
 import { Win } from "./window";
+import { Sums } from "./sums";
+import type { Strip } from "./choose";
+import { awake, showLight } from "./extras";
 import { BackupSheet, CompareSheet, StorageSheet, daily } from "./bring";
 import { UpdateSheet, look, news } from "./update";
 import { RecordingsSheet } from "./recordings";
-import { Column } from "./column";
+import { Column, GoTo, fileOptions } from "./column";
 import { Translate } from "./translate";
 import { Web } from "./web";
 import { SelectBar } from "./select";
 import { Dictionary } from "./dictionary";
 import { Sticky } from "./sticky";
 import { Keyboard } from "./keyboard";
+import { NewPen } from "./newpen";
+import { PenView } from "./pen/view";
 import { AcceptTasks, PickCommand, TaskSheet, Tool, Pick, Ask } from "./modals";
 
-interface Settings { root: string; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; hidden: string[]; toolsOff: string[]; toolsOn: string[]; navOff: string[]; seen: string[]; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
-const DEFAULTS: Settings = { root: "Base", quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, hidden: [], toolsOff: [], toolsOn: [], navOff: [], seen: [], margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false,
+interface Settings { root: string; oldTasks: boolean; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; hidden: string[]; toolsOff: string[]; toolsOn: string[]; toolsOrder: string[]; strips: Record<string, Strip>; stripRight: boolean; navOff: string[]; navOn: string[]; navOrder: string[]; seen: string[]; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; newPen: boolean; oldCalc: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
+/** Whether this device is signed in to Google Calendar through TaskNotes. */
+const GOOGLE = "base-desk-google-cal";
+const DEFAULTS: Settings = { root: "Base", oldTasks: false, quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, hidden: [], toolsOff: [], toolsOn: [], toolsOrder: [], strips: {}, stripRight: false, navOff: [], navOn: [], navOrder: [], seen: [], margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false, newPen: false, oldCalc: false,
   tools: ["notebook", "board", "record", "import", "web", "ai"], dressed: false, ai: AI_DEFAULTS, cal: { apple: null, links: [] } };
 
 const AI_NOTE = (root: string) => `# How an AI writes here
@@ -77,6 +85,7 @@ export default class BaseDesk extends Plugin {
   connect = new Connect(this);
   private webWin!: Web;
   private homeButton: HTMLElement | null = null;
+  work!: Work;
   private waiting: { kind: "notebook" | "board"; to: TFile; until: number } | null = null;
 
   async onload() {
@@ -89,7 +98,9 @@ export default class BaseDesk extends Plugin {
     // Tasks stay in our folder; its own extra pages go beside them.
     const views = this.settings.root + "/Tasks/Views/", views5: Record<string, string> = {};
     for (const [k, f] of [["open-calendar-view", "mini-calendar-default"], ["open-kanban-view", "kanban-default"], ["open-tasks-view", "tasks-default"], ["open-advanced-calendar-view", "calendar-default"], ["open-agenda-view", "agenda-default"], ["relationships", "relationships"], ["pomodoro-stats-base", "pomodoro-stats"]]) views5[k] = views + f + ".base";
-    if (await this.engines.wanted(TASKS)) await this.engines.start(TASKS, { tasksFolder: this.settings.root + "/Tasks", archiveFolder: this.settings.root + "/Tasks/Archive", showReleaseNotesOnUpdate: false, enableMdbaseSpec: false, commandFileMapping: views5 });
+    await readTaskSettings(this.app); this.work = new Work(this);
+    // TaskNotes only runs where it is still wanted: as the earlier tasks, or for its Google sign-in.
+    if (await this.engines.wanted(TASKS) && (this.settings.oldTasks || this.app.loadLocalStorage(GOOGLE) !== "off")) await this.engines.start(TASKS, this.taskStart = { tasksFolder: this.settings.root + "/Tasks", archiveFolder: this.settings.root + "/Tasks/Archive", showReleaseNotesOnUpdate: false, enableMdbaseSpec: false, commandFileMapping: views5 }); else this.taskStart = { tasksFolder: this.settings.root + "/Tasks", archiveFolder: this.settings.root + "/Tasks/Archive", showReleaseNotesOnUpdate: false, enableMdbaseSpec: false, commandFileMapping: views5 };
     for (const id of [GIT, GSYNC]) if (await this.engines.wanted(id)) await this.engines.start(id);
     this.store = new Store(this.app, () => this.settings.root);
     this.cal = new Calendars(this);
@@ -100,6 +111,7 @@ export default class BaseDesk extends Plugin {
     this.store.older = (f) => { const own = Object.entries(this.settings.older).find(([, t]) => t === f.path)?.[0]; return own ? path(own) : null; };
     this.store.twinOf = (pdf) => path(this.settings.inked[pdf.path]) ?? path(this.settings.older[pdf.path]) ?? this.app.vault.getMarkdownFiles().find((f) => f.path.startsWith(this.store.keptDir() + "/") && /\.notebook\.md$/.test(f.path) && this.store.bookOf(f)?.path === pdf.path) ?? null;
     this.store.bookOf = (f) => {
+      if (f.extension === "basepen") return this.newPen.bookOf(f);
       if (f.extension !== "md" || !/\.notebook\.md$/.test(f.path)) return null;
       const own = Object.entries(this.settings.inked).find(([, t]) => t === f.path)?.[0]; if (own && path(own)) return path(own);
       const old = this.store.older(f); if (old) return old;
@@ -107,9 +119,13 @@ export default class BaseDesk extends Plugin {
     };
     this.dictionary = new Dictionary(this.app, this);
     this.translate = new Translate(this);
+    this.newPen = new NewPen(this);
     this.column = new Column(this);
     this.keyboard = new Keyboard(this);
     this.webWin = new Web(this);
+    this.work.begin(); this.register(() => this.work.end());
+    this.addCommand({ id: "focus", name: "Focus timer", callback: () => this.work.focus() }); this.addCommand({ id: "all-tasks", name: "All tasks", callback: () => void this.openDesk().then(() => this.eachDesk((v) => v.go("tasks"))) });
+    this.registerDomEvent(document, "visibilitychange", () => void awake.hold()); this.register(() => awake.end());
     this.register(() => { if (this.calc?.calculator?.isOpen) this.calc.toggleCalculator(); Win.closeAll(); this.sideBar?.remove(); });
     this.history.onChange = () => this.eachDesk((v) => v.historyChanged());
     this.previews = new Previews(this.app, this.engines);
@@ -146,7 +162,8 @@ export default class BaseDesk extends Plugin {
       this.registerEvent(this.app.workspace.on("file-open", (f) => { if (f && this.store.kind(f)) { this.last = f.path; void this.history.say("opened", f); } }));
       // The metadata cache may still be filling just after start.
       window.setTimeout(() => this.registerInterval(this.cal.start()), 6000);
-      this.registerEvent(this.app.metadataCache.on("changed", () => this.cal.touch())); this.registerEvent(this.app.vault.on("delete", () => this.cal.touch())); this.registerEvent(this.app.vault.on("rename", () => this.cal.touch()));
+      this.registerEvent(this.app.metadataCache.on("changed", () => { this.work.touch(); this.cal.touch(); })); window.setTimeout(() => this.hush(), 3000);
+      window.setTimeout(() => { if (!this.gone && this.engines.isOurs(TASKS)) this.app.saveLocalStorage(GOOGLE, this.cal.google.on ? "on" : "off"); }, 25000); this.registerEvent(this.app.vault.on("delete", () => this.cal.touch())); this.registerEvent(this.app.vault.on("rename", () => this.cal.touch()));
       window.setTimeout(() => void this.history.start().catch((e) => console.error("Base Desk: history", e)), 1500);
       this.registerDomEvent(document, "visibilitychange", () => { if (document.hidden) void this.history.flush(); else void this.history.load(); });
       this.registerEvent(this.app.workspace.on("quit", (tasks) => tasks.add(() => this.history.flush())));
@@ -208,7 +225,7 @@ export default class BaseDesk extends Plugin {
   }
   /** The page a notebook is open at, or was last. */
   pageOf(f: TFile): number {
-    for (const l of this.rootLeaves()) if (this.pathOf(l) === f.path) { const n = (l.view as any).surface?.currentPage; if (typeof n === "number") return n + 1; }
+    for (const l of this.rootLeaves()) if (this.pathOf(l) === f.path) { if (f.extension === "basepen") return (l.view as any).pageNow ?? 1; const n = (l.view as any).surface?.currentPage; if (typeof n === "number") return n + 1; }
     return 1;
   }
 
@@ -374,9 +391,14 @@ export default class BaseDesk extends Plugin {
       ["learn-handwriting", "Learn my writing", "graduation-cap"], ["generate-ai", "Make a picture", "image-plus"], ["show-tips", "Tips", "lightbulb"]]) add("finenotes:" + c, n, i, "Notebooks");
     for (const [c, n, i] of [["excalidraw-open", "Open a drawing", "folder-open"], ["convert-to-excalidraw", "Note to drawing", "replace"], ["import-svg", "Import SVG", "file-image"], ["insert-lucide-icon", "Insert icon", "smile"],
       ["visual-resources", "Shape libraries", "library"], ["scriptengine-store", "Drawing scripts", "wand-sparkles"], ["thinking-frameworks-new-drawing", "Thinking frameworks", "network"]]) add(EXCAL + ":" + c, n, i, "Drawing");
-    for (const [c, n, i] of [["open-today", "Today's tasks", "calendar-check"], ["open-agenda-view", "Agenda", "list"], ["open-advanced-calendar-view", "Task calendar", "calendar-range"], ["open-kanban-view", "All tasks as a board", "columns-3"],
+    const own = (id: string, name: string, icon: string, run: () => void) => out.push({ id, name, icon, group: "Tasks", run }), choose = (hint: string, act: (f: TFile) => void) => { const all = this.store.tasks().filter((t) => !t.done && t.line === null).map((t) => t.file); if (all.length) new Pick(this.app, all, (f) => this.store.name(f), hint, act).open(); else new Notice("No open tasks."); };
+    own("task-new", "New task", "circle-plus", () => new Ask(this.app, "New task", "What is it?", "Make", (n) => void this.store.task(n, today(), null).then(async (f) => { await sleep(300); new TaskSheet(this, f).open(); }).catch((e: Error) => new Notice(e.message))).open());
+    own("all-tasks", "All tasks", "list-checks", desk((v) => v.go("tasks"))); own("focus", "Focus timer", "timer", () => this.work.focus()); own("time-log", "Time log", "chart-no-axes-column", () => new TimeSheet(this).open());
+    own("track", "Track time", "play", () => choose("Start the timer on which task?", (f) => void this.work.start(f).then(() => new Notice("Timer started.")))); if (this.work.running().length) own("track-stop", "Stop the timer", "square", () => { for (const t of this.work.running()) void this.work.stop(t.file).then(() => new Notice("Timer stopped.")); });
+    own("overdue", "Move overdue to today", "calendar-arrow-down", () => void this.work.overdue()); own("tasks-ics", "All tasks to a calendar file", "calendar-plus", () => void this.work.export().catch((e: Error) => new Notice(e.message)));
+    if (this.oldTasks) for (const [c, n, i] of [["open-today", "Today's tasks", "calendar-check"], ["open-agenda-view", "Agenda", "list"], ["open-advanced-calendar-view", "Task calendar", "calendar-range"], ["open-kanban-view", "All tasks as a board", "columns-3"],
       ["create-new-task", "Task with all details", "circle-plus"], ["open-pomodoro-view", "Pomodoro", "timer"], ["open-pomodoro-stats", "Pomodoro log", "chart-no-axes-column"], ["start-time-tracking-with-selector", "Track time", "play"], ["stop-active-time-tracking", "Stop the timer", "square"], ["edit-time-entries", "Time entries", "clock"],
-      ["rollover-overdue-scheduled-tasks", "Move overdue to today", "calendar-arrow-down"], ["export-all-tasks-ics", "All tasks to calendar file", "calendar-plus"]]) add(TASKS + ":" + c, n, i, "Tasks");
+      ["rollover-overdue-scheduled-tasks", "Move overdue to today", "calendar-arrow-down"], ["export-all-tasks-ics", "All tasks to calendar file", "calendar-plus"]]) add(TASKS + ":" + c, n, i, "TaskNotes");
     if (this.engines.get(GSYNC)) for (const [c, n, i] of [["sync-now", "Sync now", "refresh-cw"], ["show-sync-progress", "Sync progress", "loader"], ["show-last-sync-report", "Last sync", "file-clock"]]) add(GSYNC + ":" + c, n, i, "Google Drive");
     if (this.engines.get(GSYNC)) out.push({ id: "sync-check", name: "Check sync", icon: "list-checks", group: "Google Drive", run: () => new SyncSheet(this).open() });
     out.push({ id: "device", name: "Set up another device", icon: "copy-plus", group: "Google Drive", run: () => new SetupSheet(this).open() });
@@ -409,16 +431,25 @@ export default class BaseDesk extends Plugin {
   sticky(from: TFile | null = this.app.workspace.getActiveFile()) { new Sticky(this).show(from); }
   /** What TaskNotes knows about a task: repeats, reminders, time spent. */
   private async noted<T>(f: TFile, act: (tn: any, info: any) => Promise<T> | T): Promise<T | undefined> {
-    const tn = this.engines.get(TASKS) as any, info = await tn?.cacheManager?.getTaskInfo?.(f.path);
+    const tn = this.engines.get(TASKS) as any; try { tn?.cacheManager?.pendingTaskInfoByPath?.delete(f.path); /* the file is right, not its memory of it */ } catch { /* another version */ }
+    const info = await tn?.cacheManager?.getTaskInfo?.(f.path);
     if (!info) { new Notice(tn ? "This task is not ready yet. Try again in a moment." : "Turn on Tasks in Settings, Base Desk."); return; }
     return act(tn, info);
   }
   /** A repeating task is finished for one day; the next day is set by TaskNotes. */
-  finishDay(f: TFile) { return this.noted(f, (tn, i) => tn.toggleRecurringTaskComplete(i)); }
+  finishDay(f: TFile): Promise<unknown> { return this.oldTasks ? this.noted(f, (tn, i) => tn.toggleRecurringTaskComplete(i)) : this.work.finish(f); }
+  /** TaskNotes in charge: chosen in Settings, or installed as a plugin of its own. */
+  get oldTasks() { return !!this.engines.get(TASKS) && (this.settings.oldTasks || !this.engines.isOurs(TASKS)); }
+  get device() { return this.deviceId(); }
+  private taskStart: Record<string, unknown> = {};
+  async taskNotes(on: boolean) { if (on && !this.engines.get(TASKS)) { this.app.saveLocalStorage("base-desk-engine-" + TASKS, "on"); await this.engines.start(TASKS, this.taskStart); } else if (!on && this.engines.isOurs(TASKS) && !this.cal.google.on) { await this.engines.turn(TASKS, false); this.app.saveLocalStorage("base-desk-engine-" + TASKS, null); await readTaskSettings(this.app); } if (!this.settings.oldTasks) this.hush(); }
+  /** While it only signs in to Google, it must not remind as well. */
+  private hush() { if (this.engines.isOurs(TASKS) && !this.settings.oldTasks) try { (this.engines.get(TASKS) as any)?.notificationService?.destroy?.(); } catch { /* nothing to quieten */ } }
   taskDetails(f: TFile) { return this.noted(f, (tn, i) => tn.openTaskEditModal(i)); }
   /** Pomodoro, with this task already chosen. */
-  focus(f: TFile) { return this.noted(f, async (tn, i) => { this.command("tasknotes:open-pomodoro-view", ""); await tn.pomodoroService?.startPomodoro?.(i); }); }
-  timer(f: TFile) {
+  focus(f: TFile) { if (!this.oldTasks) { this.work.focus(f); return; } return this.noted(f, async (tn, i) => { this.command("tasknotes:open-pomodoro-view", ""); await tn.pomodoroService?.startPomodoro?.(i); }); }
+  timer(f: TFile): Promise<unknown> {
+    if (!this.oldTasks) return this.work.timer(f);
     return this.noted(f, async (tn, i) => { const on = (i.timeEntries ?? []).some((e: any) => e.startTime && !e.endTime); await (on ? tn.stopTimeTracking(i) : tn.startTimeTracking(i)); new Notice(on ? "Timer stopped." : "Timer started."); });
   }
   /** A page and a task belong together; the task keeps the link. */
@@ -432,8 +463,9 @@ export default class BaseDesk extends Plugin {
   taskFor(note: TFile) { new Ask(this.app, "New task about this page", "What needs doing?", "Add", (n) => void this.store.task(n, null, this.store.homeOf(note), { from: note }).then(() => new Notice("Added, with a link to this page."))).open(); }
   keyboard!: Keyboard;
   private calc: any = null;
-  /** The notebooks' calculator, over whatever page is open. */
+  /** Our calculator, over whatever page is open. The earlier one stays for who wants it. */
   calculator() {
+    if (!this.settings.oldCalc) { Sums.toggle(this); return; }
     const view = this.app.workspace.getMostRecentLeaf()?.view, fine = this.engines.get(FINE) as any;
     if (!view) return;
     if (view.getViewType() === "goodobsidian-view") { (view as any).toggleCalculator(); this.clear(view.containerEl); return; }
@@ -442,6 +474,7 @@ export default class BaseDesk extends Plugin {
       // The calculator needs a page to float over and a place for its answer; a notebook that is never shown lends the rest.
       const book = (this.app as any).viewRegistry.viewByType["goodobsidian-view"](view.leaf);
       const put = (text: string) => {
+        if (view instanceof PenView && view.box.isConnected) { view.things.words(view.pageNow - 1, text); return true; }
         const note = this.app.workspace.getActiveViewOfType(MarkdownView);
         if (note?.getMode() === "source") note.editor.replaceSelection(text); else void navigator.clipboard.writeText(text).then(() => new Notice("Copied. Paste it where you like."));
         return true;
@@ -449,7 +482,7 @@ export default class BaseDesk extends Plugin {
       const own = (value: unknown) => ({ value, writable: true, configurable: true });
       this.calc = Object.create(Object.getPrototypeOf(book), {
         contentEl: own(view.containerEl), calculator: own(null), graphWindow: own(null), file: own(null), plugin: own(fine), settings: own(fine.settings), app: own(this.app),
-        insertCalculation: own(put), insertGraph: own(() => { new Notice("Graphs go into a notebook. Open one, then insert it there."); return false; }),
+        insertCalculation: own(put), insertGraph: own((...given: unknown[]) => { if (view instanceof PenView && view.box.isConnected && view.things.plotted(given)) return true; new Notice("Graphs go into a notebook. Open one, then insert it there."); return false; }),
       });
       this.calc.toggleCalculator();
       this.clear(view.containerEl);
@@ -477,12 +510,14 @@ export default class BaseDesk extends Plugin {
     for (const d of [this.app.workspace.leftSplit, this.app.workspace.rightSplit] as any[]) { if (d?.isPinned) d.setPinned?.(false); d?.collapse(); }
   }
 
-  column!: Column;
+  column!: Column; newPen!: NewPen;
+  goToPage(at: number, of: number, go: (n: number) => void) { new GoTo(this, { at, of, go }, []).open(); }
+  fileMenu(v: View, f: TFile) { const m = new Menu(), at = v.containerEl.getBoundingClientRect(); fileOptions(this, m, v, f, v.leaf); m.showAtPosition({ x: at.left + 60, y: at.top + 60 }); }
   private sideBar: HTMLElement | null = null;
   /** The Desk's left bar, beside typed pages, PDFs and the web. */
   private side() {
     const now = this.app.workspace.getMostRecentLeaf()?.view, type = now?.getViewType() ?? "empty";
-    const draws = !!now?.containerEl.querySelector(".goodobsidian-view, .excalidraw") || /notebook|goodobsidian|excalidraw|finenotes/i.test(type);
+    const draws = !!now?.containerEl.querySelector(".goodobsidian-view, .excalidraw") || /notebook|goodobsidian|excalidraw|finenotes|base-desk-pen/i.test(type);
     const desk = this.app.workspace.getLeavesOfType(VIEW).map((l) => l.view).find((v): v is DeskView => v instanceof DeskView);
     this.column?.sync();
     // Notebooks, PDFs and typed notes have the column of tools instead.
@@ -505,7 +540,7 @@ export default class BaseDesk extends Plugin {
     const on = !!this.app.workspace.getActiveViewOfType(DeskView);
     document.body.toggleClass("bd-quiet", this.settings.quiet);
     document.body.toggleClass("bd-paper", this.settings.paper);
-    document.body.toggleClass("bd-gray", this.settings.grayPages);
+    document.body.toggleClass("bd-gray", this.settings.grayPages); document.body.toggleClass("bd-right", this.settings.stripRight); showLight(this);
     document.body.toggleClass("bd-active", on);
     document.body.toggleClass("bd-notabs", (this.settings.quiet || Platform.isTablet) && !this.settings.tabs && !Platform.isPhone);
     document.body.toggleClass("bd-solo", this.settings.quiet);
@@ -656,11 +691,15 @@ export default class BaseDesk extends Plugin {
   private watched = new Set<string>();
   /** Things that were blank when Obsidian was closed. */
   private dropOld() { for (const p of (this.app.loadLocalStorage("base-desk-fresh") as string[] | null) ?? []) { const f = this.app.vault.getFileByPath(p); if (f) void this.dropBlank(f).catch((e) => console.error("Base Desk: blank page", e)); else this.app.saveLocalStorage("base-desk-fresh", ((this.app.loadLocalStorage("base-desk-fresh") as string[] | null) ?? []).filter((x) => x !== p)); } }
-  private gone = false;
+  gone = false;
   make(kind: "notebook" | "board", to: TFile | null) {
+    if (kind === "notebook" && this.settings.newPen) { void this.newPen.make().then(async (f) => { void this.dropBlank(f).catch((e) => console.error("Base Desk: blank page", e)); if (to) await this.store.attach(to, f); }).catch((e) => { console.error("Base Desk: new pen", e); new Notice("The notebook could not be made: " + (e as Error).message, 8000); }); return; }
 const right = (f: TFile) => kind === "board" ? f.extension === "canvas" || /\.excalidraw(\.md)?$/i.test(f.name) : /\.(notebook|page)\.md$/i.test(f.name) && !this.store.kept(f.path);
     const off = this.app.vault.on("create", (f) => { if (f instanceof TFile && right(f)) { this.app.vault.offref(off); void this.dropBlank(f).catch((e) => console.error("Base Desk: blank page", e)); } }); window.setTimeout(() => this.app.vault.offref(off), kind === "board" ? 15000 : 180000); // a notebook is made after its window
     this.waiting = to ? { kind, to, until: Date.now() + 3 * 60 * 1000 } : null;
+    // The old pen puts a new notebook beside the page in front. Beside the writing on a PDF nobody would find it.
+    const fine = kind === "notebook" ? (this.engines.get(FINE) as any)?.settings : null, front = this.app.workspace.getActiveFile();
+    if (fine && !String(fine.newNotebookFolder ?? "").trim() && front && this.store.kept(front.path)) { fine.newNotebookFolder = this.settings.root + "/Notebooks"; void this.store.folder(fine.newNotebookFolder); const back = () => { if (fine.newNotebookFolder === this.settings.root + "/Notebooks") fine.newNotebookFolder = ""; }; const made = this.app.vault.on("create", (f) => { if (f instanceof TFile && right(f)) { this.app.vault.offref(made); window.setTimeout(back, 1500); } }); window.setTimeout(() => { this.app.vault.offref(made); back(); }, 180000); this.register(back); }
     if (kind === "notebook") this.command("finenotes:create-handwriting-note", "Notebooks could not start. Look in Settings, Base Desk.");
     else if ((this.app as any).commands.commands["obsidian-excalidraw-plugin:excalidraw-autocreate-newtab"])
       this.command("obsidian-excalidraw-plugin:excalidraw-autocreate-newtab", "");
@@ -687,7 +726,7 @@ class DeskSettings extends PluginSettingTab {
     el.empty();
     const bar = el.createDiv({ cls: "bd-set-tabs", attr: { role: "tablist" } });
     for (const n of ["Sync", "Calendar", "AI", "Look", "Languages", "Files", "Parts"]) { const b = bar.createEl("button", { text: n, attr: { role: "tab", "aria-selected": String(n === this.part) } }); b.toggleClass("is-on", n === this.part); b.onclick = () => { this.part = n; this.display(); }; }
-    const toggle = (key: "quiet" | "paper" | "oneTab" | "tabs" | "openOnStart" | "bar" | "leftBar" | "grayPages", name: string, desc: string) =>
+    const toggle = (key: "newPen" | "oldCalc" | "quiet" | "paper" | "oneTab" | "tabs" | "openOnStart" | "bar" | "leftBar" | "grayPages", name: string, desc: string) =>
       new Setting(el).setName(name).setDesc(desc).addToggle((t) => t.setValue(p.settings[key]).onChange((v) => void p.set({ [key]: v })));
     const engine = (id: string, what: string) => {
       const ours = p.engines.isOurs(id), other = !ours && !!p.engines.get(id), row = new Setting(el).setName(ENGINE_NAMES[id]).setDesc(what + (ours ? "On, on this device." : other ? "Running from your separately installed plugin." : "Off on this device."));
@@ -765,7 +804,7 @@ class DeskSettings extends PluginSettingTab {
         if (g.on) { void g.out().then(again, fail); return; } b.setDisabled(true);
         void g.sign(() => new Promise((done) => { let had = false; const m = new Ask(this.app, "Code from Google", "Paste the code here", "Continue", (v) => { had = true; done(v); }); const shut = m.onClose.bind(m); m.onClose = () => { shut(); window.setTimeout(() => { if (!had) done(null); }, 50); }; m.open(); })).then(() => c.pull()).then(again, fail);
       }));
-      else el.createDiv({ cls: "bd-under", text: "Turn on TaskNotes in Parts to sign in with Google." });
+      else new Setting(el).setName("Sign in with Google").setDesc("The sign-in comes with TaskNotes and runs through its server, calendar.tasknotes.dev.").addButton((b) => b.setButtonText("Get ready").onClick(() => { b.setDisabled(true); p.app.saveLocalStorage(GOOGLE, "on"); void p.taskNotes(true).then(() => this.display()); }));
       let link = "";
       new Setting(el).setName("Calendar by link").setDesc("Google: Settings of the calendar, Integrate calendar, Secret address in iCal format. Apple and Outlook share links work too. Shown here only.").addText((t) => { t.setPlaceholder("https:// or webcal://").onChange((v) => { link = v; }); }).addButton((b) => b.setButtonText("Add").onClick(() => { void c.addLink(link).then((n) => { new Notice(`${n} is shown in your calendar.`); again(); }, fail); }));
       for (const l of p.settings.cal.links) new Setting(el).setName(l.name).setDesc(new URL(l.url).hostname).addButton((b) => b.setButtonText("Remove").onClick(() => { void c.dropLink(l.url).then(again, fail); }));
@@ -805,8 +844,10 @@ class DeskSettings extends PluginSettingTab {
     new Setting(el).setName("Obsidian's own settings").setDesc("Hotkeys, files and links, other plugins.").addButton((b) => b.setButtonText("Open").onClick(() => p.openSettings("file")));
     }
     if (this.part === "Parts") {
+    toggle("newPen", "New pen (trial)", "Our own pen for new notebooks. For a PDF or an old notebook, look under More for Write with the new pen, or Open a copy in the new pen. Old notebooks are never changed, and switching this off brings the old pen back.");
+    toggle("oldCalc", "Earlier calculator", "Opens the calculator of the old notebooks in place of ours.");
     new Setting(el).setName("Tell me about new versions").setDesc("Looks on GitHub once a day. Nothing is installed until you tap Update.").addToggle((t) => t.setValue(news(p)).onChange((v) => void news(p, v)));
-    engine(TASKS, "Repeats, reminders, agenda, time tracking and Pomodoro. TaskNotes, by Callum Alpass (MIT). ");
+    new Setting(el).setName("Earlier tasks (TaskNotes)").setDesc("Its own pages, reminders and Pomodoro in place of ours. Both write tasks the same way, so you can change your mind at any time. TaskNotes, by Callum Alpass (MIT)." + (p.engines.get(TASKS) && !p.engines.isOurs(TASKS) ? " Running from your separately installed plugin." : "")).addToggle((t) => t.setValue(p.oldTasks).setDisabled(!!p.engines.get(TASKS) && !p.engines.isOurs(TASKS)).onChange((v) => void p.set({ oldTasks: v }).then(() => p.taskNotes(v)).then(() => this.display()).catch((e: Error) => new Notice(e.message)))).addButton((b) => b.setButtonText("Its settings").setDisabled(!p.oldTasks).onClick(() => p.openSettings(TASKS)));
     for (const [id, name, by] of [[FINE, "Notebooks", "FineNotes, by Joost (GPL-3.0)"], [EXCAL, "Drawing", "Excalidraw for Obsidian, by Zsolt Viczian (AGPL-3.0)"]])
       new Setting(el).setName(name).setDesc(by + (p.engines.isOurs(id) ? ". Running from inside Base Desk." : p.engines.get(id) ? ". Running from your separately installed plugin." : ". Not running."))
         .addButton((b) => b.setButtonText("Its settings").onClick(() => p.openSettings(id)));

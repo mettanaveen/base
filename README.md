@@ -104,6 +104,7 @@ Base Desk can sync through your own Google Drive.
 | Select words on a PDF | Letter A with a cursor, in the tool column |
 | The name of a tool | Hold the Pencil above it, or keep a finger on it |
 | Hide or add tools | Three dots in the tool column, **Choose tools** |
+| Try the new pen | **Settings, Base Desk, Parts, New pen (trial)** |
 | Layers | Three dots in the tool column, **Layers** |
 | Record on a page, and play it | **Microphone** in the tool column |
 | All recordings | **All tools, Recordings** |

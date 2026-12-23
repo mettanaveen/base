@@ -10,7 +10,7 @@ const near = (p: Pt, a: Pt, b: Pt) => {
 type Tool = "pen" | "pencil" | "eraser" | "lasso";
 const inside = (p: Pt, loop: Pt[]) => { let on = false; for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) { const a = loop[i], b = loop[j]; if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) on = !on; } return on; };
 
-interface InkOptions { start?: string; page?: number; changed?: () => void } // page: width in ink units, so it looks the same on every device
+interface InkOptions { start?: string; page?: number; changed?: () => void; /** no buttons of its own */ bare?: boolean } // page: width in ink units, so it looks the same on every device
 
 /** Pen, pencil, eraser, three widths, undo and redo over a sheet of lined paper. */
 export class InkSurface {
@@ -60,11 +60,15 @@ export class InkSurface {
     this.canvas = el.createEl("canvas", { cls: "bd-ink-pad", attr: { "aria-description": "Write here" } });
     this.size = new ResizeObserver(() => this.fit());
     this.size.observe(this.canvas);
-    this.listen(); mark(); this.draw();
+    if (opt.bare) bar.remove(); this.listen(); mark(); this.draw();
   }
   stop() { this.size.disconnect(); }
   /** For places with buttons of their own. */
   use(tool: "pen" | "eraser" | "lasso") { this.tool = tool; if (tool !== "lasso") this.drop(); this.canvas.toggleClass("is-erasing", tool === "eraser"); }
+  /** How far down the ink goes, in points of the screen. */
+  get low() { let y = 0; for (const s of this.strokes) for (const p of s.p) y = Math.max(y, p[1]); return y * this.scale; }
+  /** An empty sheet for the next one. */
+  wipe() { this.strokes = []; this.past = []; this.future = []; this.drop(); this.draw(); }
   undo() { this.step(this.past, this.future); }
   redo() { this.step(this.future, this.past); }
   /** Nothing selected any more. */
@@ -94,7 +98,9 @@ export class InkSurface {
       const r = c.getBoundingClientRect();
       return [+((e.clientX - r.left) / this.scale).toFixed(1), +((e.clientY - r.top) / this.scale).toFixed(1), e.pointerType === "pen" ? +(0.5 + e.pressure).toFixed(2) : 1];
     };
-    const rub = (p: Pt) => {
+    // A fast swipe has few points: what lies between them is rubbed out too.
+    let rubAt: Pt | null = null; const rub = (p: Pt) => { const a = rubAt ?? p, n = Math.max(1, Math.ceil(Math.hypot(p[0] - a[0], p[1] - a[1]) / 6)); rubAt = p; for (let i = 1; i <= n; i++) rubOne([a[0] + ((p[0] - a[0]) * i) / n, a[1] + ((p[1] - a[1]) * i) / n, 1]); };
+    const rubOne = (p: Pt) => {
       const left = this.strokes.filter((s) => !s.p.some((a, i) => near(p, a, s.p[i + 1] ?? a) < 9 + s.w));
       if (left.length === this.strokes.length) return;
       if (!rubbed) { this.remember(); rubbed = true; }
@@ -105,7 +111,7 @@ export class InkSurface {
       if ((this.penSeen && e.pointerType === "touch") || id !== -1) return; // the palm
       e.preventDefault(); id = e.pointerId; c.setPointerCapture(id);
       // The other end of some pens is an eraser.
-      if (this.tool === "eraser" || e.buttons & 32) { rubbing = true; rubbed = false; rub(at(e)); return; }
+      if (this.tool === "eraser" || e.buttons & 32) { rubbing = true; rubbed = false; rubAt = null; rub(at(e)); return; }
       if (this.tool === "lasso") {
         const p = at(e), b = this.picked.size ? this.box() : null;
         if (b && p[0] >= b.x && p[0] <= b.r && p[1] >= b.y && p[1] <= b.b) { from = p; shifted = false; } else { this.drop(); this.loop = [p]; }

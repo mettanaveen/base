@@ -1,3 +1,4 @@
+import { PenView, type Tool } from "./pen/view";
 import { FileView, Notice, TFile, loadPdfJs } from "obsidian";
 import type BaseDesk from "./main";
 import { between, caretAt } from "./select";
@@ -17,8 +18,8 @@ export class PageWords {
     for (const t of ["touchstart", "touchmove", "touchend"]) v.containerEl.addEventListener(t, this.stylus, { capture: true, passive: false });
     void this.load().catch((e) => { console.error("Base Desk: words of the page", e); if (!this.dead) { new Notice("The words of this PDF could not be read."); this.done(); } });
   }
-  private item() { return this.v.containerEl.querySelector<HTMLElement>(".goodobsidian-toolbar [data-item].is-active")?.dataset.item ?? ""; }
-  private press(item: string) { this.v.containerEl.querySelector<HTMLElement>(`.goodobsidian-toolbar [data-item="${item}"]`)?.click(); }
+  private item() { if (this.v instanceof PenView) return this.v.tool === "hand" ? "pan" : this.v.tool; return this.v.containerEl.querySelector<HTMLElement>(".goodobsidian-toolbar [data-item].is-active")?.dataset.item ?? ""; }
+  private press(item: string) { if (this.v instanceof PenView) { this.v.take(item === "pan" ? "hand" : (item as Tool)); return; } this.v.containerEl.querySelector<HTMLElement>(`.goodobsidian-toolbar [data-item="${item}"]`)?.click(); }
   private get surface() { return (this.v as any).surface; }
   close() {
     if (this.dead) return; this.dead = true; cancelAnimationFrame(this.frame); this.p.select.free(); this.root.remove();

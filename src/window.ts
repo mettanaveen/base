@@ -1,7 +1,7 @@
 import { App, Platform, setIcon } from "obsidian";
 
 export interface Place { x: number; y: number; w: number; h: number; min?: boolean; full?: boolean }
-export interface WinOptions { key: string; title: string; w: number; h: number; onClose?: () => void; buttons?: { icon: string; label: string; run: () => void }[] }
+export interface WinOptions { key: string; title: string; w: number; h: number; /** part of a phone's height */ tall?: number; onClose?: () => void; buttons?: { icon: string; label: string; run: () => void }[] }
 
 const open = new Map<string, Win>();
 let keyboard = 0;
@@ -99,7 +99,7 @@ export class Win {
     s.right = s.bottom = "auto";
     if (phone || p.full) {
       // On a phone it is a sheet from the bottom edge.
-      const h = p.min ? 49 : p.full ? r.h : Math.min(r.h, Math.max(320, Math.round(r.h * 0.62)));
+      const h = p.min ? 49 : p.full ? r.h : Math.min(r.h, Math.max(this.o.tall ? 620 : 320, Math.round(r.h * (this.o.tall ?? 0.62))));
       s.left = "0px"; s.width = r.w + "px"; s.height = h + "px"; s.top = r.h - h + "px";
       return;
     }

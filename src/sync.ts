@@ -58,7 +58,7 @@ export class SyncSheet extends Modal {
 }
 
 const HEAD = "BASESETUP1.", PASS = "abcdefghjkmnpqrstuvwxyz23456789", KEEP = ["clientId", "clientSecret", "refreshToken", "redirectUri", "remoteFolder", "autoSyncMinutes", "syncOnStartup", "propagateDeletes", "excludes", "maxFileSizeMB", "bigFiles"];
-const LOOK = ["home", "tools", "toolsOff", "toolsOn", "navOff", "grayPages", "paper", "quiet", "bar", "foot"] as const;
+const LOOK = ["home", "tools", "toolsOff", "toolsOn", "toolsOrder", "strips", "stripRight", "navOff", "navOn", "navOrder", "grayPages", "paper", "quiet", "bar", "foot"] as const;
 const text64 = (b: Uint8Array) => { let s = ""; for (const x of b) s += String.fromCharCode(x); return btoa(s); };
 const from64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const tidy = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");

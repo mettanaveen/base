@@ -6,7 +6,7 @@ const LETTERS: Record<Lang, string[]> = { en: ["qwertyuiop", "asdfghjkl;", "zxcv
 const SYMBOLS = ["1234567890-=", "@#€$%&+[]{}_", "!?;:'’\"/\\~^*"];
 const HIGH = 281, WIDE = 720, GAP = 6;
 interface Box { x: number; y: number; w: number; h: number }
-const typed = (el: unknown): el is HTMLElement => el instanceof HTMLElement && (el instanceof HTMLTextAreaElement
+const typed = (el: unknown): el is HTMLElement => el instanceof HTMLElement && el.dataset.ownKeys === undefined && (el instanceof HTMLTextAreaElement
   || (el instanceof HTMLInputElement && ["text", "search", "url", "email", "tel", "password", "number"].includes(el.type)) || el.isContentEditable);
 
 /** The black and white keyboard of the base app, on tablets (iPad and Android): same keys, beside the box being written in. On a phone or computer the device's own keyboard is used. */

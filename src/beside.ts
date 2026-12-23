@@ -195,10 +195,10 @@ export class Beside {
     const st = host.style, l = s + (set.left ? pw : 0), r = set.left ? 0 : pw;
     const now = `${l}|${r}|${f + ph}`;
     st.setProperty("--by-l", l + "px"); st.setProperty("--by-r", r + "px"); st.setProperty("--by-b", f + ph + "px");
-    this.col.toggle(!!s); this.col.style.cssText += `;width:${s}px;left:44px;top:0;bottom:calc(var(--by-foot) + ${f + ph}px)`;
-    this.low.toggle(!!f); this.low.style.cssText += `;left:44px;right:0;height:${f}px;bottom:calc(var(--by-foot) + ${ph}px)`;
+    this.col.toggle(!!s); this.col.style.cssText += `;width:${s}px;left:var(--tl);top:0;bottom:calc(var(--by-foot) + ${f + ph}px)`;
+    this.low.toggle(!!f); this.low.style.cssText += `;left:var(--tl);right:var(--tr);height:${f}px;bottom:calc(var(--by-foot) + ${ph}px)`;
     this.sheet.toggle(this.open.paper); this.sheet.toggleClass("is-below", below); this.sheet.toggleClass("is-left", set.left && !below);
-    this.sheet.style.cssText = `display:${this.open.paper ? "" : "none"};` + (below ? `left:${44 + drawer}px;right:0;height:${ph}px;bottom:var(--by-foot)` : `${set.left ? `left:${48 + drawer + s}px` : "right:0"};width:${pw}px;top:0;bottom:calc(var(--by-foot) + ${f}px)`);
+    this.sheet.style.cssText = `display:${this.open.paper ? "" : "none"};` + (below ? `left:calc(var(--tl) + ${drawer}px);right:var(--tr);height:${ph}px;bottom:var(--by-foot)` : `${set.left ? `left:calc(var(--tl) + ${4 + drawer + s}px)` : "right:var(--tr)"};width:${pw}px;top:0;bottom:calc(var(--by-foot) + ${f}px)`);
     if (now !== this.fitted) {
       this.fitted = now;
       // The page itself takes the room that is left.
@@ -359,7 +359,7 @@ export class Beside {
     if (this.kind === "notebook") { const r = (this.v as any).surface?.pageClientRect?.(n - 1); return r ? new DOMRect(r.left ?? r.x, r.top ?? r.y, r.width, r.height) : null; }
     return this.v.containerEl.querySelector(`.pdfViewer .page[data-page-number="${n}"]`)?.getBoundingClientRect() ?? null;
   }
-  private area() { return (this.v.containerEl.querySelector(this.kind === "notebook" ? ".goodobsidian-body" : ".view-content") ?? this.v.contentEl).getBoundingClientRect(); }
+  private area() { return (this.v.containerEl.querySelector(this.kind === "notebook" ? ".goodobsidian-body, .bp-paper" : ".view-content") ?? this.v.contentEl).getBoundingClientRect(); }
   private point() {
     if (this.kind === "note") return;
     const n = this.pages().at, page = this.file.has(this.key(n)), svg = this.arrows, r = this.rect(n), host = this.v.containerEl.getBoundingClientRect();

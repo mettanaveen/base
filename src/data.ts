@@ -1,3 +1,4 @@
+import { NewPen } from "./newpen";
 import { App, CachedMetadata, TFile, moment, normalizePath, TFolder } from "obsidian";
 
 export type Kind = "project" | "thought" | "meeting" | "task" | "board" | "notebook" | "pdf" | "note" | "audio" | "image";
@@ -34,9 +35,13 @@ const bare = (v: unknown) => String(v ?? "").replace(/^\[\[|\]\]$/g, "").split("
 export const safeName = (s: string) =>
   s.replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "").slice(0, 60).trim();
 
+/** What TaskNotes was set to, for when it is not running. */
+let kept: any = null;
+export async function readTaskSettings(app: App) { try { const at = `${app.vault.configDir}/plugins/tasknotes/data.json`; kept = (await app.vault.adapter.exists(at)) ? JSON.parse(await app.vault.adapter.read(at)) : null; } catch (e) { console.warn("Base Desk: earlier task settings not read", e); } }
+
 /** TaskNotes keeps its own field names; use whatever it is set to. */
 export function taskConfig(app: App, root: string) {
-  const s = (app as any).plugins?.plugins?.tasknotes?.settings;
+  const s = (app as any).plugins?.plugins?.tasknotes?.settings ?? kept;
   const map = s?.fieldMapping ?? {};
   const f = (k: string, d: string) => (typeof map[k] === "string" && map[k] ? map[k] : d);
   const statuses: any[] = s?.customStatuses ?? [];
@@ -55,6 +60,7 @@ export function taskConfig(app: App, root: string) {
     modified: f("dateModified", "dateModified"),
     completed: f("completedDate", "completedDate"),
     recurrence: f("recurrence", "recurrence"),
+    anchor: f("recurrenceAnchor", "recurrence_anchor"), finished: f("completeInstances", "complete_instances"), skipped: f("skippedInstances", "skipped_instances"), origin: f("recurrenceOriginalDate", "recurrence_original_date"), spent: f("timeEntries", "timeEntries"), estimate: f("timeEstimate", "timeEstimate"), reminders: f("reminders", "reminders"), saved: s,
     labels: f("contexts", "contexts"), waits: f("blockedBy", "blockedBy"),
     open: String(s?.defaultTaskStatus || "open"),
     doing: String(statuses.find((x) => /progress|doing|active/i.test(String(x.value)))?.value ?? "in-progress"),
@@ -102,8 +108,10 @@ export class Store {
     return this.app.vault.getMarkdownFiles().find((x) => { if (!x.path.startsWith(dir)) return false; const l = /\[\[([^\]|]+)/.exec(String(this.fm(x).of ?? ""))?.[1]; return !!l && this.app.metadataCache.getFirstLinkpathDest(l, x.path)?.path === f.path; }) ?? null;
   }
 
+  /** An own notebook that was put among the writing on PDFs by mistake (up to 0.2.16): writing on a PDF names its book, this does not. */
+  stray(f: TFile) { return /\.notebook\.md$/i.test(f.name) && f.path.startsWith(this.keptDir() + "/") && !!this.app.metadataCache.getFileCache(f) && !this.fm(f).book && !this.bookOf(f); }
   kind(file: TFile, conf = taskConfig(this.app, this.root())): Kind | null {
-    if (this.kept(file.path) || /(^|\/)pages\/[a-z0-9]{6,12}\/[^/]+\.md$/i.test(file.path) || /(^|\/)(p\d+|_meta)\.[a-z0-9]{6,12}\.md$/i.test(file.path)) return null; // parts of a notebook
+    if ((this.kept(file.path) && !this.stray(file)) || /(^|\/)pages\/[a-z0-9]{6,12}\/[^/]+\.md$/i.test(file.path) || /(^|\/)(p\d+|_meta)\.[a-z0-9]{6,12}\.md$/i.test(file.path)) return null; // parts of a notebook
     const p = file.path.toLowerCase();
     if (p.startsWith("_") || p.includes("/_")) return null; // other plugins' own files
     if (p.startsWith(this.root().toLowerCase() + "/history/") || p.startsWith(this.root().toLowerCase() + "/ink/")) return null;
@@ -112,6 +120,7 @@ export class Store {
     if (/^(m4a|webm|mp3|wav|ogg|aac)$/.test(file.extension)) return "audio";
     if (/^(png|jpe?g|webp|gif|heic|svg)$/.test(file.extension)) return "image";
     if (file.extension === "canvas" || file.extension === "excalidraw" || p.endsWith(".excalidraw.md")) return "board";
+    if (file.extension === "basepen") return "notebook";
     if (file.extension !== "md") return null;
     if (p.endsWith(".notebook.md") && this.older(file)) return null;
     if (p.endsWith(".notebook.md") || p.endsWith(".page.md") || p.endsWith(".ink.md")) return "notebook";
@@ -144,7 +153,7 @@ export class Store {
     if (kind === "thought" || kind === "meeting") return file.basename.replace(/^\d{4}-\d\d-\d\d( \d{4})? (?=\S)/, "");
     if (kind === "audio" || kind === "image") return file.basename;
     if (kind === "task") return String(this.fm(file)[taskConfig(this.app, this.root()).title] ?? file.basename);
-    return file.name.replace(/\.(notebook|page|ink|excalidraw)\.md$/i, "").replace(/\.(md|pdf|canvas|excalidraw)$/i, "").replace(/_/g, " ");
+    return file.name.replace(/\.(notebook|page|ink|excalidraw)\.md$/i, "").replace(/\.(md|pdf|canvas|excalidraw|basepen)$/i, "").replace(/_/g, " ");
   }
 
   resolve(link: unknown, from: string): TFile | null {
@@ -343,7 +352,7 @@ export class Store {
     const conf = this.conf();
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       fm[conf.status] = to === "done" ? conf.doneValue : to === "doing" ? conf.doing : conf.open;
-      if (to === "done") fm[conf.completed] = today(); else delete fm[conf.completed];
+      if (to === "done") { fm[conf.completed] = today(); for (const e of [fm[conf.spent] ?? []].flat()) if (e?.startTime && !e.endTime) e.endTime = new Date().toISOString(); } else delete fm[conf.completed];
       fm[conf.modified] = moment().format();
     });
   }
@@ -353,7 +362,9 @@ export class Store {
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       // Move the date the task really uses, so it never ends up with two.
       const key = !fm[conf.scheduled] && fm[conf.due] ? conf.due : conf.scheduled;
-      if (date) fm[key] = date; else { delete fm[conf.scheduled]; delete fm[conf.due]; }
+      // One day of a repeating task put on another day: it still counts for the day the rule gave it.
+      if (fm[conf.recurrence] && fm[conf.anchor] !== "completion" && date && fm[key]) { const was = String(fm[conf.origin] ?? fm[key]).slice(0, 10); if (was === date.slice(0, 10)) delete fm[conf.origin]; else fm[conf.origin] = was; }
+      if (date) fm[key] = date; else { delete fm[conf.scheduled]; delete fm[conf.due]; delete fm[conf.origin]; }
       fm[conf.modified] = moment().format();
     });
   }
@@ -373,7 +384,7 @@ export class Store {
   }
 
   async duplicate(file: TFile) {
-    if (this.kind(file) === "notebook") throw new Error("Open Notebooks (FineNotes) to copy a notebook, so its pages are copied too.");
+    if (this.kind(file) === "notebook" && file.extension !== "basepen") throw new Error("Open Notebooks (FineNotes) to copy a notebook, so its pages are copied too.");
     const ext = file.name.match(/\.excalidraw\.md$/i) ? "excalidraw.md" : file.extension;
     const base = file.name.slice(0, -(ext.length + 1));
     return this.app.vault.copy(file, await this.free(file.parent?.path === "/" ? "" : file.parent!.path, base + " copy", ext));
@@ -485,9 +496,10 @@ export class Store {
       const twin = this.twinOf(f), dirs = [twin && (this.kept(twin.path) || this.ownDir(twin)) ? twin.parent : null];
       for (const x of this.app.vault.getMarkdownFiles()) if (x.path.startsWith(this.keptDir() + "/")) { const l = /\[\[([^\]|#]+)/.exec(String(this.fm(x).beside ?? ""))?.[1]; if (l && this.app.metadataCache.getFirstLinkpathDest(l, x.path)?.path === f.path) dirs.push(x.parent); }
       for (const d of dirs) if (d && d.path !== this.keptDir()) under(d);
+      for (const x of await NewPen.mark(this.app, this.keptDir(), f.path)) if (!out.includes(x)) out.push(x);
       return out;
     }
-    if (this.kind(f) !== "notebook") return out;
+    if (this.kind(f) !== "notebook" || f.extension === "basepen") return out;
     const text = await this.app.vault.cachedRead(f);
     const dir = f.parent?.path && f.parent.path !== "/" ? f.parent.path + "/Pages" : "Pages";
     const pages = this.app.vault.getFolderByPath(dir);
@@ -555,6 +567,7 @@ export class Store {
         const ea = (window as any).ExcalidrawAutomate?.getAPI?.(); if (!ea?.getSceneFromFile) return false;
         try { const s = await ea.getSceneFromFile(f); return Array.isArray(s?.elements) && !s.elements.some((x: any) => !x.isDeleted); } finally { ea.destroy?.(); }
       }
+      if (f.extension === "basepen") return NewPen.blank(text);
       if (f.extension !== "md") return false;
       if (/\.(notebook|page)\.md$/i.test(f.name)) return !(await this.used(f, body));
       if (k !== "note" && k !== "meeting") return false;
@@ -690,7 +703,7 @@ export class Store {
     const name = `${moment().format("YYYY-MM-DD HHmm")} ${safeName(text.split("\n")[0]).slice(0, 40).trim() || "thought"}`;
     return this.write(this.root() + "/Thoughts", name,
       { type: "thought", created: moment().format("YYYY-MM-DDTHH:mm"), project: project && this.link(project), ink: ink && this.link(ink) },
-      (ink ? `![[${ink.path}]]\n` : text.trim() + "\n"));
+      (ink ? `![[${ink.path}]]\n` : "") + (text.trim() ? text.trim() + "\n" : ""));
   }
 
   project(name: string, parent: TFile | null = null) {

@@ -1,3 +1,4 @@
+import { PenView } from "./pen/view";
 import { Rescue } from "./rescue";
 import { VOICE } from "./recorder";
 import { Live } from "./live";
@@ -123,7 +124,7 @@ export function lookUp(p: BaseDesk, host: HTMLElement, name: string, got: { imag
 /** A short recording for one page. Nothing is recorded until the round button is pressed. */
 export class VoiceBox {
   el: HTMLElement; private rec: MediaRecorder | null = null; private stream: MediaStream | null = null; private clock = 0; private n = 0;
-  constructor(private p: BaseDesk, host: HTMLElement, private list: () => string[], private made: (path: string) => Promise<void>, private gone: () => void, private words: { get: (path: string) => string; set: (path: string, t: string) => Promise<void> }, private all: { count: () => number; open: () => void }) {
+  constructor(private p: BaseDesk, host: HTMLElement, private list: () => string[], private made: (path: string) => Promise<void>, private gone: () => void, private words: { get: (path: string) => string; set: (path: string, t: string) => Promise<void> }, private all: { count: () => number; open: () => void }, private ink?: { begin: () => void; end: () => void; made: (path: string, at: number, len: number) => void; play: (path: string, a: HTMLAudioElement) => void; quiet: () => void }) {
     this.el = host.createDiv({ cls: "bd-voice" }); this.draw();
   }
   private time(n: number) { return `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, "0")}`; }
@@ -134,7 +135,7 @@ export class VoiceBox {
     icon(head, "x", "Close voice note", () => this.close());
     const body = el.createDiv({ cls: "bd-voice-body" }), b = icon(body, this.rec ? "square" : "circle-dot", this.rec ? "Stop and keep" : "Record", () => void (this.rec ? this.stop() : this.start())); b.addClass("bd-voice-rec");
     if (!this.rec) for (const path of this.list()) { const f = this.p.app.vault.getFileByPath(path); if (!f) continue;
-      const one = body.createDiv({ cls: "bd-voice-one" }), a = one.createEl("audio", { attr: { controls: "", preload: "metadata", src: this.p.app.vault.getResourcePath(f) } }), said = this.words.get(path);
+      const one = body.createDiv({ cls: "bd-voice-one" }), a = one.createEl("audio", { attr: { controls: "", preload: "metadata", src: this.p.app.vault.getResourcePath(f) } }), said = this.words.get(path); this.ink?.play(path, a);
       if (said) { const box = one.createDiv({ cls: "bd-live-list" }); for (const l of said.split("\n")) { const m = /^\[(?:\d+\/)?(\d+):(\d\d)\] (.*)$/.exec(l), r = box.createDiv({ cls: "bd-live-line" }); if (m) { r.createSpan({ cls: "bd-time", text: `${m[1]}:${m[2]}` }); r.onclick = () => { a.currentTime = +m[1] * 60 + +m[2]; void a.play(); }; } r.createDiv({ text: m ? m[3] : l }); } }
     }
     const n = this.all.count(); if (!this.rec && n) { const b = body.createEl("button", { cls: "bd-link bd-voice-all", text: `All recordings here (${n})` }); b.onclick = () => this.all.open(); }
@@ -146,11 +147,12 @@ export class VoiceBox {
     const live = (this.live = new Live(this.p));
     const rec = (this.rec = new MediaRecorder(this.stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: VOICE })), made = this.made;
     const copy = new Rescue(this.p, { ext: rec.mimeType.includes("webm") ? "webm" : "m4a", name: "voice note" }); let safe = false;
+    const from = Date.now() / 1000; let till = 0; rec.addEventListener("stop", () => { till = Date.now(); this.ink?.end(); }); this.ink?.begin();
     rec.ondataavailable = (e) => { if (e.data.size) { chunks.push(e.data); copy.add(e.data); } };
     this.kept = new Promise((ok) => { rec.onstop = () => void (async () => {
       try {
         if (!chunks.length) safe = true;
-        if (chunks.length) { const s = this.p.store, path = await s.free(s.root() + "/Recordings", moment().format("YYYY-MM-DD HHmmss") + " voice note", rec.mimeType.includes("mp4") ? "m4a" : "webm"); const f: TFile = await this.p.app.vault.createBinary(path, await new Blob(chunks, { type: rec.mimeType }).arrayBuffer()); safe = true; await made(f.path); if (this.el.isConnected && !this.rec) this.draw(); /* playable at once; the words follow */ const said = await live.end(); if (said.length) await this.words.set(f.path, Live.lines(said).replace(/^\[1\//gm, "[")); }
+        if (chunks.length) { const s = this.p.store, path = await s.free(s.root() + "/Recordings", moment().format("YYYY-MM-DD HHmmss") + " voice note", rec.mimeType.includes("mp4") ? "m4a" : "webm"); const f: TFile = await this.p.app.vault.createBinary(path, await new Blob(chunks, { type: rec.mimeType }).arrayBuffer()); safe = true; this.ink?.made(f.path, from, (till || Date.now()) / 1000 - from); await made(f.path); if (this.el.isConnected && !this.rec) this.draw(); /* playable at once; the words follow */ const said = await live.end(); if (said.length) await this.words.set(f.path, Live.lines(said).replace(/^\[1\//gm, "[")); }
       } catch (e) { new Notice("The voice note could not be saved: " + (e as Error).message, 0); }
       await copy.done(safe).catch((e) => console.error("Base Desk: rescue copy", e)); ok();
     })(); });
@@ -160,7 +162,7 @@ export class VoiceBox {
   private kept: Promise<void> = Promise.resolve();
   private async stop() { window.clearInterval(this.clock); this.rec?.stop(); this.stream?.getTracks().forEach((t) => t.stop()); this.rec = this.stream = null; await this.kept; this.live = null; this.n = 0; if (this.el.isConnected) this.draw(); }
   /** Closing while it records keeps what was said. */
-  close() { if (this.rec) void this.stop(); this.el.remove(); this.gone(); }
+  close() { if (this.rec) void this.stop(); this.el.querySelectorAll("audio").forEach((a) => a.pause()); this.el.remove(); this.ink?.quiet(); this.gone(); }
 }
 
 /** Choose what the AI reads: up to ten pages of a PDF, or all its text. Nothing is sent until the question is. */
@@ -169,13 +171,13 @@ export class AskPages extends Modal {
   constructor(private p: BaseDesk, private v: FileView, private file: TFile, private at: number) { super(p.app); this.on.add(at); }
   onOpen() {
     this.modalEl.addClasses(["bd-modal", "bd-askpages"]); this.titleEl.setText("Pages to send");
-    const doc = (this.v as any).viewer?.child?.pdfViewer?.pdfViewer?.pdfDocument, el = this.contentEl; if (!doc) { this.close(); return; }
+    const pen = this.v instanceof PenView ? this.v : null, doc = pen ? { numPages: pen.pageCount } : (this.v as any).viewer?.child?.pdfViewer?.pdfViewer?.pdfDocument, el = this.contentEl; if (!doc) { this.close(); return; }
     const bar = el.createDiv({ cls: "bd-askpages-bar" }), count = bar.createSpan();
     bar.createEl("button", { cls: "bd-link", text: "Only this page" }).onclick = () => { this.on = new Set([this.at]); show(); };
-    const all = el.createDiv({ cls: "bd-row" }), t = all.createDiv({ cls: "bd-row-title" }); t.createDiv({ text: "Whole PDF" }); t.createDiv({ cls: "bd-under", text: `${doc.numPages} pages, as text` });
+    const all = el.createDiv({ cls: "bd-row" }), t = all.createDiv({ cls: "bd-row-title" }); all.toggle(!pen); t.createDiv({ text: "Whole PDF" }); t.createDiv({ cls: "bd-under", text: `${doc.numPages} pages, as text` });
     all.createEl("button", { cls: "bd-button", text: "Attach" }).onclick = () => this.send(doc, Array.from({ length: doc.numPages }, (_, i) => i + 1), true);
     const grid = el.createDiv({ cls: "bd-askpages-grid" });
-    this.watch = new IntersectionObserver((seen) => { for (const s of seen) if (s.isIntersecting) { this.watch?.unobserve(s.target); const c = s.target as HTMLElement; void draw(doc, +c.dataset.n!, 220).then((cv) => c.querySelector(".bd-page-pic")?.appendChild(cv)).catch(() => {}); } }, { root: grid, rootMargin: "300px" });
+    this.watch = new IntersectionObserver((seen) => { for (const s of seen) if (s.isIntersecting) { this.watch?.unobserve(s.target); const c = s.target as HTMLElement; void (pen ? pen.things.image(+c.dataset.n! - 1, 220) : draw(doc, +c.dataset.n!, 220)).then((cv) => c.querySelector(".bd-page-pic")?.appendChild(cv)).catch(() => {}); } }, { root: grid, rootMargin: "300px" });
     for (let n = 1; n <= doc.numPages; n++) {
       const c = grid.createDiv({ cls: "bd-page", attr: { "data-n": String(n) } }), b = c.createEl("button", { cls: "bd-page-pic", attr: { "aria-label": "Page " + n } });
       c.createDiv({ cls: "bd-page-foot", text: String(n) }); this.watch.observe(c);
@@ -188,6 +190,7 @@ export class AskPages extends Modal {
   }
   private send(doc: any, pages: number[], all: boolean) {
     this.close();
+    if (this.v instanceof PenView) { const v = this.v; void (async () => { const chat = await this.p.openChat(), name = this.p.store.name(this.file); for (const n of pages) chat.attach({ name: `${name}, page ${n}`, image: (await v.things.image(n - 1, 1200)).toDataURL("image/jpeg", 0.85) }); })().catch((e: Error) => new Notice(e.message)); return; }
     void (async () => {
       let text = "", cut = 0; const blank: number[] = [];
       for (const n of pages) {
