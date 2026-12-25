@@ -51,6 +51,8 @@ Settings, Base Desk, Calendar.
 
 The PDF stays as it is. Pen, side notes, footnotes, side paper and voice notes go in one hidden place for each book, "Kept with PDFs". Library does not show it. Recordings are in Recordings. A meeting's transcript is in the meeting.
 
+A PDF or notebook opens with side notes and footnotes closed. Their tags (S1, F1) are on the page, at the places they point to, or at its edge; tap a tag to open them.
+
 ## Without internet
 
 Settings, Base Desk, Languages: dictionary, speech to text (Whisper), handwriting to text and translation. Download once on each device.

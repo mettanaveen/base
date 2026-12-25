@@ -443,6 +443,7 @@ body .goodobsidian-margin .goodobsidian-segmented button[aria-checked="true"] { 
 .bd-by-bar { display: flex; align-items: center; flex: none; min-height: 46px; border-bottom: 1px solid var(--bd-line); } .bd-by-space { flex: 1; display: flex; justify-content: center; }
 .bd-by-sheet { flex: 1; min-height: 0; overflow: auto; padding: 6px; } .bd-by-ink.is-paper canvas.bd-ink-pad { aspect-ratio: 768 / 1024; border-color: var(--bd-line); } .bd-by-ink.is-ruled canvas.bd-ink-pad { background-image: repeating-linear-gradient(transparent 0 calc(3.2% - 1px), var(--bd-line) calc(3.2% - 1px) 3.2%); }
 .bd-by-arrows { position: absolute; z-index: 7; pointer-events: none; overflow: hidden; } .bd-by-arrows.is-pointing { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.bd-by-arrows g.is-tag { pointer-events: all; cursor: pointer; }
 .bd-by-arrows path { fill: none; stroke: var(--bd-ink); stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; } .bd-by-arrows path.is-under { stroke: #fff; stroke-width: 3.8; } .bd-by-arrows rect { fill: var(--bd-ink); } .bd-by-arrows text { fill: var(--bd-paper); font: 600 9px var(--bd-font); text-anchor: middle; }
 
 /* ---- pages, look up, select text, voice note ---- */

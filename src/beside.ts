@@ -221,7 +221,8 @@ export class Beside {
     this.arrows = document.createElementNS("http://www.w3.org/2000/svg", "svg"); this.arrows.addClass("bd-by-arrows"); host.appendChild(this.arrows);
     void this.file.read().then(() => {
       if (this.dead) return;
-      const all = this.file.pages.flatMap((x) => x.notes);
+      // A PDF or notebook opens with its notes closed: their tags are on the page. Other files have no place for a tag, so theirs show.
+      const all = kind === "pdf" || kind === "notebook" ? [] : this.file.pages.flatMap((x) => x.notes);
       if (all.some((n) => n.kind === "S")) this.open.S = true;
       if (all.some((n) => n.kind === "F")) this.open.F = true;
       this.draw();
@@ -486,9 +487,9 @@ export class Beside {
   private point() {
     if (this.kind === "note") return;
     const n = this.pages().at, page = this.file.has(this.key(n)), svg = this.arrows, r = this.rect(n), host = this.v.containerEl.getBoundingClientRect();
-    const list = page?.notes.filter((x) => x.at && this.open[x.kind]) ?? [], marks = this.kind === "notebook" ? page?.marks ?? [] : [];
+    const list = page?.notes.filter((x) => x.at || x.text || x.ink) ?? [], marks = this.kind === "notebook" ? page?.marks ?? [] : [];
     if (!r || (!list.length && !marks.length && !this.pointing)) { if (this.drawn !== "-") { this.drawn = "-"; svg.empty(); svg.removeClass("is-pointing"); } return; }
-    const a = this.area(), now = [r.x, r.y, r.width, a.x, a.y, a.width, a.height, list.length, list.map((x) => x.at!.join()).join(), marks.map((m) => m.boxes.join()).join(), !!this.pointing].join();
+    const a = this.area(), now = [r.x, r.y, r.width, a.x, a.y, a.width, a.height, list.length, list.map((x) => x.kind + x.at?.join()).join(), marks.map((m) => m.boxes.join()).join(), !!this.pointing, this.open.S, this.open.F].join();
     if (now === this.drawn) return;
     this.drawn = now; svg.empty(); svg.toggleClass("is-pointing", !!this.pointing);
     svg.style.cssText = `left:${a.x - host.x}px;top:${a.y - host.y}px;width:${a.width}px;height:${a.height}px`;
@@ -498,8 +499,10 @@ export class Beside {
     for (const k of ["S", "F"] as const) {
       const all = page?.notes.filter((x) => x.kind === k) ?? [];
       all.forEach((x, i) => {
-        if (!x.at || !this.open[k]) return;
-        const ex = r.x - a.x + x.at[0] * r.width, ey = r.y - a.y + x.at[1] * r.height;
+        // A note that points nowhere has its tag in a row at the page's edge while closed: side notes at the top right, footnotes at the bottom left.
+        if (!x.at && (this.open[k] || !(x.text || x.ink))) return;
+        const no = all.slice(0, i).filter((q) => !q.at).length;
+        const ex = r.x - a.x + (x.at ? x.at[0] * r.width : k === "S" ? r.width - 2 : 30 + no * 28), ey = r.y - a.y + (x.at ? x.at[1] * r.height : k === "S" ? 24 + no * 20 : r.height - 6);
         if (ex < 4 || ey < 4 || ex > a.width - 4 || ey > a.height - 4) return;
         const row = this.v.containerEl.querySelector(`.bd-by-card[data-no="${k}${i + 1}"] .bd-by-row`)?.getBoundingClientRect(), left = k === "S" && !!this.col.childElementCount && this.col.isShown();
         let sx: number, sy: number, bx: number, by: number;
@@ -507,9 +510,11 @@ export class Beside {
         else { sx = (a.width * (i + 1)) / (all.length + 1); sy = a.height - 4; bx = sx; by = ey + Math.max(20, (sy - ey) * 0.27); }
         const t = Math.atan2(ey - by, ex - bx), tip = (d: number) => `${ex - 10 * Math.cos(t + d)} ${ey - 10 * Math.sin(t + d)}`;
         const d = `M${sx} ${sy}Q${bx} ${by} ${ex} ${ey}M${tip(-0.5)}L${ex} ${ey}L${tip(0.5)}`;
-        make("path", { d, class: "is-under" }); make("path", { d });
+        if (this.open[k] && x.at) { make("path", { d, class: "is-under" }); make("path", { d }); }
         const mx = Math.min(a.width - 13, Math.max(13, ex - 13)), my = Math.max(11, ey - 10);
         make("rect", { x: mx - 12, y: my - 8, width: 24, height: 16, rx: 3 }); make("text", { x: mx, y: my + 3.2 }, k + (i + 1));
+        // With its notes closed, the tag stays on the page and a tap on it opens them.
+        if (!this.open[k]) { const tag = document.createElementNS("http://www.w3.org/2000/svg", "g"); tag.setAttribute("class", "is-tag"); tag.append(svg.lastChild!.previousSibling!, svg.lastChild!); tag.onclick = (e) => { if (this.pointing) return; e.stopPropagation(); this.open[k] = true; this.draw(); }; svg.appendChild(tag); }
       });
     }
   }
