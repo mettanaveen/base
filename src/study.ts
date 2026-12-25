@@ -22,7 +22,7 @@ export async function openQuiz(p: BaseDesk, of: TFile, name: string, text: strin
   const win = new Win(p.app, { key: "quiz", title: "Quiz", w: 460, h: 620 }), el = win.body.createDiv({ cls: "bd-quiz" });
   const keep = async () => {
     if (!quiz) return; const body = "```json\n" + JSON.stringify(quiz, null, 1) + "\n```\n";
-    if (file && p.app.vault.getFileByPath(file.path)) await p.app.vault.process(file, (t) => t.replace(/```json\n[\s\S]*?\n```\n?/, () => body));
+    if (file && p.app.vault.getFileByPath(file.path)) await p.store.change(file, (t) => t.replace(/```json\n[\s\S]*?\n```\n?/, () => body));
     else { const dir = p.store.root() + "/Quizzes"; await p.store.folder(dir); file = await p.app.vault.create(await p.store.free(dir, name.replace(/[\\/:*?"<>|#^[\]]/g, " ").slice(0, 80), "md"), `---\ntype: "quiz"\nname: ${JSON.stringify(name)}\nabout: ${JSON.stringify(`[[${of.path}]]`)}\n---\n\n${body}`); }
   };
   const start = () => {
@@ -74,7 +74,7 @@ export async function openVocabulary(p: BaseDesk) {
     for (const m of now.slice(0, 300)) {
       const r = list.createDiv({ cls: "bd-row" }), t = r.createEl("button", { cls: "bd-row-title bd-row-main" }); const w = t.createDiv(); w.createDiv({ cls: "bd-strong", text: m[1] }); w.createDiv({ cls: "bd-under", text: m[2] + (m[3] ? ` · reviewed ${moment(m[3]).format("D MMM")}` : "") }); t.onclick = () => void p.dictionary.show(m[1]);
       const b = r.createEl("button", { cls: "bd-icon", attr: { "aria-label": `Reviewed ${m[1]}` } }); setIcon(b, m[3] && m[3] >= week ? "circle-check" : "circle");
-      b.onclick = () => { const day = moment().format("YYYY-MM-DD"), was = m[0], next = was.replace(/ \(reviewed \d{4}-\d\d-\d\d\)\s*$/, "").trimEnd() + (m[3] === day ? "" : ` (reviewed ${day})`); void p.app.vault.process(file()!, (t2) => t2.split("\n").map((l) => (l === was ? next : l)).join("\n")).then(draw); };
+      b.onclick = () => { const day = moment().format("YYYY-MM-DD"), was = m[0], next = was.replace(/ \(reviewed \d{4}-\d\d-\d\d\)\s*$/, "").trimEnd() + (m[3] === day ? "" : ` (reviewed ${day})`); void p.store.change(file()!, (t2) => t2.split("\n").map((l) => (l === was ? next : l)).join("\n")).then(draw); };
     }
   };
   find.oninput = () => void draw(); await draw();
@@ -88,7 +88,8 @@ export const tablesOf = (text: string): string[][][] => {
   }
   return out.filter((t) => t.length);
 };
-export const csv = (t: string[][]) => "\ufeff" + t.map((r) => r.map((c) => (/[",\n;]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(",")).join("\r\n") + "\r\n";
+/** Excel wants semicolons where the comma is the decimal sign. */
+export const csv = (t: string[][], cut = (1.5).toLocaleString().includes(",") ? ";" : ",") => "\ufeff" + t.map((r) => r.map((c) => (/[",\n;]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(cut)).join("\r\n") + "\r\n";
 const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? (n >>> 1) ^ 0xedb88320 : n >>> 1; return n >>> 0; });
 const crc = (b: Uint8Array) => { let c = ~0; for (const x of b) c = (c >>> 8) ^ table[(c ^ x) & 255]; return ~c >>> 0; };
 /** A plain Excel file: each table a sheet. */

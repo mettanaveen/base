@@ -29,8 +29,19 @@ export class Engines {
     try { inst.unload(); } finally { if (this.plugins.plugins[id] === inst) delete this.plugins.plugins[id]; this.running.delete(id); }
   }
 
+  /** Git adds every file. Those that hold sign-ins and secret calendar links are named in .gitignore before it runs; lines are only added. */
+  private async hidden() {
+    const a = this.app.vault.adapter, secret = [GSYNC, "base-desk", TASKS].map((id) => `${this.app.vault.configDir}/plugins/${id}/data.json`);
+    const has = await a.exists(".gitignore"), is = has ? await a.read(".gitignore") : "", named = new Set(is.split("\n").map((l) => l.trim().replace(/^\//, ""))), more = secret.filter((p) => !named.has(p));
+    if (more.length) { const text = (is && !is.endsWith("\n") ? "\n" : "") + "# Sign-ins and secret links: never in Git\n" + more.join("\n") + "\n"; if (has) await a.append(".gitignore", text); else await a.write(".gitignore", text); }
+    // Naming a file does not help once Git holds it: its list of files spells out each path.
+    const index = (await a.exists(".git/index")) ? new TextDecoder().decode(await a.readBinary(".git/index")) : "", held = secret.filter((p) => index.includes(p + "\0"));
+    if (held.length) new Notice(`Git already holds ${held.join(" and ")}, with your Google sign-in or secret calendar links. Take the file out of the repository (git rm --cached), then renew the key and the links: older versions still hold them.`, 0);
+  }
+
   /** A separately installed copy wins, so nothing is ever loaded twice. */
   async start(id: string, first?: Record<string, unknown>) {
+    if (id === GIT) try { await this.hidden(); } catch (e) { new Notice(`Git was not started: .gitignore could not be written (${(e as Error).message}), so your sign-ins would go into the repository.`, 0); return; }
     if (this.plugins.plugins[id] || this.plugins.enabledPlugins?.has(id)) return;
     const packed = __ENGINES__[id];
     if (!packed) return;

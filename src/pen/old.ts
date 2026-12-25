@@ -27,11 +27,13 @@ function together(main: Any, metas: Any[], parts: Any[]): Any[] {
     for (const [k, v] of Object.entries(g)) { if (["id", "key", "c", "fc", "gone"].includes(k)) continue; const t = Number(g.fc?.[k] ?? 0); if (!(k in had.now) || t > (had.at[k] ?? 0)) { had.now[k] = v; had.at[k] = t; } }
     for (const [k, t] of Object.entries(g.fc ?? {})) if (!(k in g) && Number(t) > (had.at[k] ?? 0)) { delete had.now[k]; had.at[k] = Number(t); } // taken away later
   }
+  // A page that no list names yet: the list is still on its way, and what is written on it goes to the end.
+  const like = [...pages.values()].find((g) => g.now.geometry && !g.now.board)?.now.geometry; for (const p of parts) if (!pages.has(String(p.page)) && String(p.page) !== ALL && Object.entries(p).some(([k, l]) => k !== "tomb" && Array.isArray(l) && l.length)) pages.set(String(p.page), { key: "zzzzzz~", c: -1, gone: false, now: { id: String(p.page), ...(like ? { geometry: like } : {}) }, at: {} });
   const nr = (d: Any) => Number(String(d ?? "").split(".").pop()) || 0;
   for (const [id, g] of pages) {
     const own = parts.filter((p) => String(p.page) === id), dead = own.flatMap((p) => p.tomb ?? []); if (!own.length) continue;
     for (const list of new Set([...LISTS, ...own.flatMap((p) => Object.keys(p).filter((k) => Array.isArray(p[k]) && k !== "tomb"))])) {
-      const all = new Map<string, Any>(), off = (x: Any) => dead.some((t: Any) => (t.l ?? "strokes") === list && t.id === x.id && (!x.d || !t.d || t.d === x.d));
+      const all = new Map<string, Any>(), off = (x: Any) => dead.some((t: Any) => (t.l === undefined || t.l === list) && t.id === x.id && (!x.d || !t.d || t.d === x.d));
       for (const x of [...(g.now[list] ?? []), ...own.flatMap((p) => p[list] ?? [])]) { if (off(x)) continue; const was = all.get(x.id); if (!was || nr(x.d) > nr(was.d)) all.set(x.id, x); }
       g.now[list] = [...all.values()];
     }
@@ -63,6 +65,7 @@ function box(s: Stroke) { const b = s.box; for (let i = 0; i < s.p.length; i += 
 /** main: the text of the notebook. files: the texts of all files in its folder of pages. */
 export async function convert(main: string, files: string[]): Promise<Old> {
   const first = await open(main); if (!first || first.kind !== "goodobsidian") throw new Error("This is not a FineNotes notebook");
+  if (!files.length && pagesOf(main)) throw new Error("Its pages are not on this device yet. Wait until sync is done, then try again");
   const metas: Any[] = [], parts: Any[] = [], left = new Map<string, number>(), miss = (w: string, n = 1) => left.set(w, (left.get(w) ?? 0) + n); let bad = 0;
   for (const t of files) { try { const o = await open(t); if (o?.kind === "finenotes-meta") metas.push(o.data); else if (o?.kind === "finenotes-page") parts.push(o.data); else bad++; } catch { bad++; } } if (bad) throw new Error(`${bad} of its page files could not be read. Wait until sync is done, then try again`);
   const waits = metas.flatMap((m) => Object.keys(m.files ?? {}).filter((p) => !parts.some((x) => String(x.page) === p && x.dev === m.dev))); if (waits.length) throw new Error(`${waits.length} of its pages are not on this device yet. Wait until sync is done, then try again`);
@@ -71,6 +74,7 @@ export async function convert(main: string, files: string[]): Promise<Old> {
     let gw = Number(g.geometry?.width) || 1024, gh = Number(g.geometry?.height) || 1448, dx = 0, dy = 0; const bd = g.backdrop ?? {};
     if (g.board) { // a board without edges: a page as large as what is on it
       const x: number[] = [], y: number[] = []; for (const s of g.strokes ?? []) for (let i = 0; i < s.pts.length; i += 3) { x.push(s.pts[i] / 100); y.push(s.pts[i + 1] / 100); } for (const i of [...(g.images ?? []), ...(g.textBoxes ?? [])]) { x.push(i.x, i.x + (i.w ?? 100)); y.push(i.y, i.y + (i.h ?? 60)); }
+      const sum = (l: Any) => (l ?? []).reduce((n: number, q: Any) => n + (Number(q) || 0), 0); for (const i of [...(g.tables ?? []).map((t: Any) => ({ x: t.x, y: t.y, w: sum(t.cols), h: sum(t.rows) })), ...(g.equations ?? []), ...(g.graphs ?? [])]) { x.push(i.x, i.x + (i.w || 0)); y.push(i.y, i.y + (i.h || 0)); }
       let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (const v of x) { a = Math.min(a, v); b = Math.max(b, v); } for (const v of y) { c = Math.min(c, v); d = Math.max(d, v); } if (a > b) { gw = 1024; gh = 1448; } else { dx = 40 - a; dy = 40 - c; gw = Math.max(1024, b - a + 80); gh = Math.max(gw * 0.7, d - c + 80); }
     }
     const k = W / gw, page: Page = { strokes: [], h: Math.round(gh * k) }, items: Item[] = [], put2 = (s: Stroke[]) => { page.strokes.push(...s); strokes += s.length; }, by = (x: number, y: number): [number, number] => [x + dx, y + dy];

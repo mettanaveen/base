@@ -59,7 +59,7 @@ First try **All tools, Check sync**. It shows what is missing and why, and lets 
 | `Drive API 403` | Enable the Google Drive API (part 1, step 4) |
 | Signed out about every 7 days | See **Stay signed in** below |
 | Lost the Client secret | Add a new secret to the same client. The Client ID stays the same |
-| A file named "(conflict …)" | Two devices changed it. Open both, keep what you need, delete the other |
+| A file named "(conflict …)" | Two devices changed it. Notebooks, handwritten sheets and side notes are joined by themselves, and the copy goes to Trash. For any other file: open both, keep what you need, delete the other |
 | A book says **This PDF is not on this device yet** | Update Base Desk on **every** device. Tap **Sync now** on the device where the book opens and wait until it is done, then on the others |
 | Sync is slow or stops | Update Base Desk. The first sync takes longest; keep Obsidian open and the screen on |
 | A separate GSync plugin is installed | Turn it off in **Community plugins**, so the faster one inside Base Desk is used. Your settings stay |

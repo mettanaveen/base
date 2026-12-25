@@ -13,8 +13,8 @@ export class Back {
     const f = app.vault.getFileByPath(path); if (!f) throw new Error(`The PDF "${path}" is not here`);
     const lib = await loadPdfJs(); return lib.getDocument({ data: new Uint8Array(await app.vault.readBinary(f)) }).promise;
   }
-  static async pages(doc: any): Promise<Page[]> {
-    const out: Page[] = []; for (let i = 1; i <= doc.numPages; i += 24) out.push(...(await Promise.all(Array.from({ length: Math.min(24, doc.numPages - i + 1) }, async (_, k) => { const v = (await doc.getPage(i + k)).getViewport({ scale: 1 }); return { strokes: [], h: Math.round((W * v.height) / v.width), pdf: i + k }; })))); return out;
+  static async pages(doc: any, from = 1): Promise<Page[]> {
+    const out: Page[] = []; for (let i = from; i <= doc.numPages; i += 24) out.push(...(await Promise.all(Array.from({ length: Math.min(24, doc.numPages - i + 1) }, async (_, k) => { const v = (await doc.getPage(i + k)).getViewport({ scale: 1 }); return { strokes: [], h: Math.round((W * v.height) / v.width), pdf: i + k }; })))); return out;
   }
   /** One page as a picture of its own. */
   async shot(n: number, width: number): Promise<HTMLCanvasElement> { const page = await this.doc.getPage(n), one = page.getViewport({ scale: 1 }), v = page.getViewport({ scale: width / one.width }), cv = createEl("canvas"); cv.width = Math.max(1, Math.round(v.width)); cv.height = Math.max(1, Math.round(v.height)); const c = cv.getContext("2d", { alpha: false })!; c.fillStyle = "#fff"; c.fillRect(0, 0, cv.width, cv.height); await page.render({ canvasContext: c, viewport: v }).promise; return cv; }

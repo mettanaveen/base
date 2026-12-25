@@ -2,6 +2,7 @@ import { Notice, setIcon } from "obsidian";
 import type BaseDesk from "./main";
 import { FINE } from "./engines";
 import { Win } from "./window";
+import { linked } from "./paste";
 
 const CODES = "ar bn bg ca zh hr cs da nl en et fi fr de el gu he hi hu is id it ja kn ko lv lt ms ml mr no fa pl pt ro ru sr sk sl es sv ta te th tr uk ur vi".split(" ");
 const names = new Intl.DisplayNames(["en"], { type: "language" });
@@ -55,7 +56,7 @@ export class Translate {
       const act = (l: string, w: () => void) => { foot.createEl("button", { cls: "bd-link", text: l }).onclick = w; };
       act("Copy", () => void navigator.clipboard.writeText(result).then(() => new Notice("Copied.")));
       act("Read aloud", () => { const u = new SpeechSynthesisUtterance(result); u.lang = to.value; window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); });
-      act("Add to a note", () => p.addToNote(result));
+      act("Add to a note", () => p.addToNote(mind.by === "ai" ? linked(result) : result));
     };
 
     const run = async () => {
@@ -113,7 +114,7 @@ export class Translate {
       say(""); if (mind.by === "device") void run();
     };
     drawBy();
-    if (text) void run(); else src.focus();
+    if (text && mind.by === "device") void run(); else src.focus();
   }
 }
 

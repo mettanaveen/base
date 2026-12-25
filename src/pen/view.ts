@@ -1,14 +1,15 @@
 import { Notice, Platform, type TFile, TextFileView, setIcon } from "obsidian";
 import { Ahead, FAR, TAPS, first } from "./ahead";
-import { type Box, GAP, H, INK, type Layer, type Page, type Settings, type Paper, type Stroke, W, YELLOW, around, band, count, cut, empty, even, expect, fresh, inside, pen, pieces, put, read, shape, sheet, shift, tail, touches, whole, write } from "./ink";
+import { type Box, type Doc, GAP, H, INK, type Layer, type Page, type Settings, type Paper, type Stroke, W, YELLOW, around, band, count, cut, empty, even, expect, fresh, inside, pen, pieces, put, read, shape, sheet, shift, tail, touches, whole, write } from "./ink";
 import { Back } from "./pdf";
+import { type Mark, alike, came, carried } from "./came";
 import { type Item, item, load, placed } from "./items";
 import { More } from "./more";
-import { keep, merge } from "./keep";
+import { changed, keep, merge, part, replaces, torn, restored } from "./keep";
 
 export const VIEW = "base-pen-test";
 /** What the plugin around this view adds: a way back, and rows under More. lab: rows for testing. */
-export interface Around { type: string; lab: boolean; /** The plugin has its own column of tools. */ bare?: boolean; back?: () => void; more?: (v: PenView) => [string, string, () => void][]; /** What is written in this picture, as words or as a formula. */ readInk?: (picture: string, as: "text" | "math") => Promise<string>; /** a link to a page of this file */ link?: (v: PenView, page: number) => string; /** something was written on this page */ wrote?: (v: PenView, page: number) => void }
+export interface Around { type: string; lab: boolean; /** The plugin has its own column of tools. */ bare?: boolean; back?: () => void; more?: (v: PenView) => [string, string, () => void][]; /** What is written in this picture, as words or as a formula. */ readInk?: (picture: string, as: "text" | "math") => Promise<string>; /** a link to a page of this file */ link?: (v: PenView, page: number) => string; /** something was written on this page */ wrote?: (v: PenView, page: number) => void; /** ink of another PDF came in the file of ours: must each have its own file? */ other?: (ours: Doc, theirs: Doc) => Promise<boolean>; /** Puts ours in its own file, and into that one again when more was written. */ apart?: (f: TFile, to: TFile | null, text: string, ours: string, theirs: string, had: string) => Promise<TFile>; /** Before a save: what is going to be written is put down first. */ before?: (f: TFile, was: string, text: string) => Promise<boolean>; /** The save is in the file. */ landed?: (f: TFile, text: string) => void; /** All tabs with it are closed. */ done?: (v: PenView, f: TFile) => void; /** Before it opens. */ mend?: (f: TFile) => Promise<unknown> }
 export const around_: Around = { type: VIEW, lab: true };
 /** What the pages held before and after. The strokes themselves never change, so this costs next to nothing. */
 type Step = { page: number; a: Stroke[]; b: Stroke[]; layers?: [Layer[], Layer[]]; /** all pages, when more than strokes changed */ all?: [Page[], Page[]] }[];
@@ -18,7 +19,8 @@ const FORMS: [Form, string, string][] = [["line", "Line", "minus"], ["arrow", "A
 const PENS: [Stroke["b"], string][] = [[undefined, "Ballpoint pen"], [1, "Fineliner"], [2, "Fountain pen"], [3, "Paintbrush"], [4, "Calligraphy pen"], [5, "Pencil"]];
 interface Cache { cv: HTMLCanvasElement; scale: number }
 const MOST = 10.5e6; // pixels in one page picture; iPadOS refuses canvases above 16.7 million
-const LASER = "#e0142a", TAPES: [string, string][] = [["Grey", "#c9c9c9"], ["Sand", "#e6d3a3"], ["Yellow", "#f2c14e"], ["Pink", "#f4a6b8"], ["Blue", "#8fc9e8"], ["Green", "#9ad3a8"]];
+const STILL = 12, wide = (e: PointerEvent) => e.width > 70 || e.height > 70; // a hand that rests: it does not move, or it is broader than a finger
+const HALO = "#d6d6d6", LASER = "#e0142a", TAPES: [string, string][] = [["Grey", "#c9c9c9"], ["Sand", "#e6d3a3"], ["Yellow", "#f2c14e"], ["Pink", "#f4a6b8"], ["Blue", "#8fc9e8"], ["Green", "#9ad3a8"]];
 const INKS: [string, string][] = [["Black", INK], ["Grey", "#8a8a8a"], ["Blue", "#1f4fd8"], ["Red", "#c8281e"], ["Green", "#1d7a3a"]], MARKS: [string, string][] = [["Yellow", YELLOW], ["Grey", "#d2d2d2"], ["Pink", "#ffb3cf"], ["Blue", "#a9d6ff"], ["Green", "#b9ecae"]];
 const PAPERS: [Paper, string][] = [["blank", "Blank"], ["lined", "Lined"], ["squared", "Squared"], ["dotted", "Dotted"], ["cornell", "Cornell"]];
 
@@ -28,14 +30,16 @@ export class PenView extends TextFileView {
   x = 0; y = 0; z = 1; dpr = 1; vw = 0; vh = 0; left = 0; top = 0; private placed = false;
   box!: HTMLElement; private base!: HTMLCanvasElement; private live!: HTMLCanvasElement; private b!: CanvasRenderingContext2D; private l!: CanvasRenderingContext2D;
   cache = new Map<number, Cache>();
-  tool: Tool = "pen"; private nib: Stroke["b"]; form: Form = "box"; private dash: Stroke["d"]; private filled = false; things = new More(this); guide: ((x: number, y: number, first: boolean) => [number, number]) | null = null; onState: (() => void) | null = null; private rubs: "eraser" | "part" = "eraser"; private width = 3; private ink = INK; private broad = 26; private mark = YELLOW;
+  tool: Tool = "pen"; private nib: Stroke["b"]; form: Form = "box"; private dash: Stroke["d"]; private filled = false; things = new More(this); guide: ((x: number, y: number, first: boolean) => [number, number]) | null = null; onState: (() => void) | null = null; private rubs: "eraser" | "part" = "eraser"; private width = 3; private ink = INK; private broad = 26; private mark = "#d2d2d2";
   /** What was chosen last stays, on this device: the pen, its colour, saved pens. */
   private pref = { press: true, clean: true, scrub: false, rope: "free" as "free" | "box", takeInk: true, takeThings: true, only: false, size: 9, tape: "#c9c9c9", tapeWay: false, snap: true, eink: false, own: [] as string[], pens: [] as { b?: Stroke["b"]; w: number; c: string }[] }; private kept = "";
-  private recall() { try { const d = JSON.parse((this.app as any).loadLocalStorage?.("base-pen") || "null"); if (!d) return; this.kept = JSON.stringify(d); Object.assign(this.pref, d.pref); this.nib = d.nib ?? undefined; this.width = d.width ?? 3; this.ink = d.ink ?? INK; this.broad = d.broad ?? 26; this.mark = d.mark ?? YELLOW; this.rubs = d.rubs === "part" ? "part" : "eraser"; this.finger = !!d.finger; if (Array.isArray(d.hand?.w) && d.hand.w.length === FAR.length && d.hand.w.every((r: unknown) => Array.isArray(r) && r.length === TAPS && r.every((v) => Number.isFinite(v) && Math.abs(v as number) < 60))) this.ahead = new Ahead(d.hand, 400 + Math.min(8000, d.hand.n / 10)); } catch { /* starts as new */ } }
+  private recall() { try { const d = JSON.parse((this.app as any).loadLocalStorage?.("base-pen") || "null"); if (!d) return; this.kept = JSON.stringify(d); Object.assign(this.pref, d.pref); this.nib = d.nib ?? undefined; this.width = d.width ?? 3; this.ink = d.ink ?? INK; this.broad = d.broad ?? 26; this.mark = d.mark ?? "#d2d2d2"; this.rubs = d.rubs === "part" ? "part" : "eraser"; this.finger = !!d.finger; if (Array.isArray(d.hand?.w) && d.hand.w.length === FAR.length && d.hand.w.every((r: unknown) => Array.isArray(r) && r.length === TAPS && r.every((v) => Number.isFinite(v) && Math.abs(v as number) < 60))) this.ahead = new Ahead(d.hand, 400 + Math.min(8000, d.hand.n / 10)); } catch { /* starts as new */ } }
   private remember() { const t = JSON.stringify({ pref: this.pref, nib: this.nib, width: this.width, ink: this.ink, broad: this.broad, mark: this.mark, rubs: this.rubs, finger: this.finger, ...(this.ahead.n > 500 ? { hand: { n: Math.min(1e6, this.ahead.n), w: this.ahead.w.map((r) => r.map((v) => +v.toFixed(3))) } } : {}) }); if (t === this.kept) return; this.kept = t; (this.app as any).saveLocalStorage?.("base-pen", t); }
   set: Settings = {}; get gap() { return this.set.tight ? 0 : GAP; } bare = false;
   layers: Layer[] = empty().layers; private paper: Paper = "blank"; pdf: string | undefined; back_: Back | null = null; tops: number[] = []; layer = 0; private menuEl: HTMLElement | null = null; private menuOf = ""; private still = 0; private rest: [number, number] = [0, 0]; private snap: "line" | "shape" | "form" | null = null; private finger = false; private lead = 16; private way: [number, number, number][] = [];
   private done: Step[] = []; private undone: Step[] = [];
+  /** The page last written on, a new list each time. */
+  wroteOn: [number] | null = null;
   // what the pen does now
   id: number | null = null; on = 0; private now: Stroke | null = null; private drawn = 0; private rubbing: Stroke[] | null = null; private loop: number[] | null = null;
   private sel: { page: number; list: Stroke[]; things: Item[]; box: Box; el: HTMLElement; dx: number; dy: number; size: number } | null = null; private lifted: Set<unknown> | null = null; private saveLater = 0; private since = 0; private last: [number, number] = [0, 0];
@@ -51,32 +55,152 @@ export class PenView extends TextFileView {
   getIcon() { return "pen-line"; }
 
   // ---- file ----
-  getViewData() { return this.broken ?? write({ pages: this.pages, layers: this.layers, paper: this.paper, pdf: this.pdf, set: this.set }); }
-  setViewData(data: string, clear: boolean) {
-    this.end(false); this.unselect(); window.clearTimeout(this.saveLater); this.since = 0;
-    try { const d = read(data); this.pages = d.pages; this.layers = d.layers; this.paper = d.paper; this.set = d.set ?? {}; this.broken = null; this.tops = []; this.drop2(); void this.under(d.pdf); if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
-    catch (e) { this.broken = data; this.pages = [{ strokes: [] }]; new Notice(`This page could not be read (${(e as Error).message}). It is left as it is.`, 0); }
-    this.done = []; this.undone = []; this.owed = []; this.cache.clear(); if (clear) this.placed = false; this.measure(); this.state();
+  /** The file whose content is on the screen. Until that is this.file, the pages are only an empty place and never go into a file. */
+  private got: TFile | null = null; /** files being read now, by their turn */ private reads = new Map<number, TFile>(); private round = 0; private doubt = false; private unread = false; private leaving = false; private told = 0;
+  get opening() { return !this.file || this.got !== this.file; }
+  /** Nothing can be written here now, and the person is told why. */
+  refused(): boolean {
+    const t = this.broken !== null ? "This page could not be read, so nothing is written on it." : this.leaving ? "This notebook is being closed. Nothing more is written in it." : !this.opening ? "" : this.unread ? "This notebook could not be read, so nothing is written in it. Close it and open it again." : "This notebook is still opening. Write in it when its pages are here."; if (!t) return false;
+    const now = performance.now(); if (now - this.told > 3000) { this.told = now; new Notice(t); } return true;
   }
-  clear() { Object.assign(this, empty()); this.set = {}; this.tops = []; this.drop2(); void this.under(undefined); this.layer = 0; this.broken = null; this.done = []; this.undone = []; this.owed = []; this.cache.clear(); }
+  /** Obsidian reads the file and hands it to setViewData, which does not say of which file it is. With two on their way at once, the right one is read again. */
+  async onLoadFile(f: TFile) {
+    const me = ++this.round, on = () => me === this.round && (this.file === f || !this.file); this.clear(); if (this.box) this.look(); this.unread = this.doubt = false; this.told = 0; this.reads.set(me, f);
+    try { await around_.mend?.(f); await super.onLoadFile(f); while (on() && (this.doubt || this.got !== f)) { this.doubt = false; const t = await this.app.vault.read(f); if (on() && !this.doubt) { this.data = t; this.arrive(t, true, f); } } }
+    catch (e) { if (on() && this.got !== f) { this.unread = true; if (this.file) new Notice(`This notebook could not be read (${(e as Error).message}). Nothing is written in it. Close it and open it again.`, 0); } throw e; } finally { this.reads.delete(me); }
+  }
+  async save(clear?: boolean) { if (this.opening || this.parting) { if (clear) this.clear(); return; } const f = this.file; if (f && around_.before && this.broken === null) { let t = this.getViewData(); const was = this.known; if (was !== null && t !== was) {
+      // What is written must be what was put down: while that goes on, a line can be drawn or taken back. Four times at most, so saving never waits forever.
+      for (let i = 0; i < 4; i++) {
+        const ok = await around_.before(f, this.known ?? was, t); if (ok) this.bare_ = 0; else if (!this.leaving && this.bare_++ < 3) throw new Error("there is no room for it"); /* the file stays whole; tried again, and then without */
+        if (this.file !== f || this.opening || this.parting) { if (clear) this.clear(); return; }
+        const now = this.getViewData(); if (!ok || now === t) break; t = now;
+      }
+    } } this.putting++; let text: string | null; try { await super.save(clear); text = this.wrote; } finally { this.putting--; } if (f && text !== null) await this.made(f, text); this.known = text ?? this.known; }
+  private bare_ = 0;
+  /** A full disk can cut a file without a word. The size tells; then it is written again, and fails when that does not help. */
+  private async made(f: TFile, text: string) {
+    const cut = (t: string) => part(t, text) && torn(t), read = async () => { const s = await this.onDisk(f); return s && s.size !== new Blob([text]).size ? this.app.vault.read(f).catch(() => null) : null; }, is = await read(); if (is === null || !cut(is)) { if (is === null || is === text) around_.landed?.(f, text); return; }
+    await this.app.vault.process(f, (t) => (cut(t) ? text : t)); const now = await read(); if (now !== null && cut(now)) throw new Error(`"${f.path}" could not be written whole`); if (now === null) around_.landed?.(f, text);
+  }
+  /** The text of the file as it was read or saved last. Another text there comes from another device. */
+  private known: string | null = null; private wrote: string | null = null; private putting = 0;
+  getViewData() { if (this.file && this.opening) throw new Error("This notebook is still opening"); const t = this.things.inWork, out = this.broken ?? write(t ? { ...this.whole, pages: this.pages.map((g, i) => (i === t.n ? { ...g, items: t.list.length ? t.list : undefined } : g)) } : this.whole); if (this.putting) this.wrote = out; return out; }
+  setViewData(data: string, clear: boolean) {
+    const f = this.reads.get(this.round); if ((clear && ((f && this.doubt) || [...this.reads.keys()].some((n) => n !== this.round))) || (!clear && f && this.got !== f)) { this.doubt = true; return; }
+    this.arrive(data, clear || this.opening, f ?? this.file);
+  }
+  /** `open`: something here may not be in what arrived. That is so while a save runs, and just after: the sync may have read the file before it. */
+  private arrive(data: string, clear: boolean, f: TFile | null, sure = false) {
+    if (!clear && f && this.parting) { this.came = data; return; } if (!clear && !sure && f && this.other(data)) { this.came = data; if (performance.now() - this.savedAt < 5000 || this.busy) this.since ||= performance.now(); this.parting = this.part(f, data).catch((e) => console.error("Base Pen: ink of another PDF", e)); return; }
+    this.got = f; this.unread = false; this.known = data; this.end(false); if (!clear) this.things.drop(); this.unselect(); const ours = clear || this.broken !== null ? null : this.whole, open = !clear && (this.since > 0 || this.busy > 0 || performance.now() - this.savedAt < 5000) && !this.torn; let again = false; window.clearTimeout(this.saveLater); this.since = 0; this.torn = false;
+    try { const d = this.arrived(data, ours, open); if (ours) this.marked(ours, d); else this.forget(); again = this.torn || (open && write(d) !== data); this.pages = d.pages; this.layers = d.layers; this.paper = d.paper; this.set = d.set ?? {}; this.broken = null; this.tops = []; this.drop2(); void this.under(d.pdf); if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
+    catch (e) { this.broken = data; this.pages = [{ strokes: [] }]; new Notice(`This page could not be read (${(e as Error).message}). It is left as it is.`, 0); }
+    [this.done, this.undone] = ours && this.broken === null ? carried([this.done, this.undone], ours.pages, this.pages) : [[], []]; this.wroteOn = null; this.owed = []; this.cache.clear(); if (clear) this.placed = false; this.measure(); this.state(); this.sign(); this.things.changed(); if (again) this.changed();
+  }
+  /** Lines from another device that were not looked at, and those with a halo now. Only here, never in the file. */
+  private news = new Set<Mark>(); private lit = new Set<Mark>(); private dimmer = 0; private newEl: HTMLElement | null = null;
+  private marked(before: Doc, after: Doc) { const more = came(before, after); this.lit = alike(after, this.lit); this.news = new Set([...alike(after, this.news), ...more]); }
+  private shown(g: Page, of: Set<Mark>): Mark[] { return of.size ? [...g.strokes.filter((s) => of.has(s) && this.layers.some((l) => l.id === (s.l ?? 0) && !l.off)), ...(g.items ?? []).filter((i) => of.has(i))] : []; }
+  private get newPage() { return this.news.size ? this.pages.findIndex((g) => this.shown(g, this.news).length) : -1; }
+  private tell() { const n = this.newPage; this.newEl?.toggle(n >= 0); if (n >= 0 && this.newEl) this.newEl.textContent = `New on page ${n + 1}`; }
+  private toNew() {
+    const n = this.newPage; if (n < 0) return this.tell(); const l = this.shown(this.pages[n], this.news), b = bounds(l.filter((x): x is Stroke => "box" in x), l.filter((x): x is Item => !("box" in x)));
+    for (const x of l) this.news.delete(x); this.lit = new Set(l); window.clearTimeout(this.dimmer); this.dimmer = window.setTimeout(() => this.dim(), 6000); this.goTo(n + 1); this.toSee(n, b[1], b[3] - b[1]); this.paint(true); this.tell();
+  }
+  private dim() { window.clearTimeout(this.dimmer); if (!this.lit.size) return; this.lit.clear(); this.paint(true); }
+  private forget() { window.clearTimeout(this.dimmer); this.news.clear(); this.lit.clear(); this.tell(); }
+  /** Soft grey around what was just shown. Only on the screen: draw() also makes exports and thumbnails. */
+  private halo(c: CanvasRenderingContext2D, n: number) {
+    const l = this.shown(this.pages[n], this.lit); if (!l.length) return; c.save(); this.aim(c, n); c.beginPath(); c.rect(0, 0, W, this.tall(n)); c.clip(); c.globalCompositeOperation = "darken"; c.strokeStyle = HALO; c.lineCap = c.lineJoin = "round"; // darken: ink stays, and halos over each other get no darker
+    for (const x of l) if ("box" in x) { const p = x.p; c.lineWidth = x.w + 14; c.beginPath(); c.moveTo(p[0], p[1]); for (let i = 0; i < p.length; i += 3) c.lineTo(p[i], p[i + 1]); c.stroke(); } else { c.save(); c.translate(x.x + x.w / 2, x.y + x.h / 2); c.rotate(x.r ?? 0); c.lineWidth = 12; c.strokeRect(-x.w / 2 - 6, -x.h / 2 - 6, x.w + 12, x.h + 12); c.restore(); }
+    c.restore();
+  }
+  /** The PDF that ink belongs to, when it is another one than ours. Two PDFs can have one name, and then their ink has one too. */
+  private other(data: string) { if (!around_.other || !this.pdf || this.broken !== null) return ""; const m = /"pdf":("(?:[^"\\]|\\.)*"),"pages"/.exec(data.slice(0, 6000)); if (!m || JSON.parse(m[1]) === this.pdf) return ""; try { return read(data).pdf ?? ""; } catch { return ""; } }
+  /** While it is not clear yet whose the file is, or ours has no file of its own yet, nothing is saved into it. */
+  private parting: Promise<void> | null = null; private came = ""; private hurry: (() => void) | null = null;
+  private async part(f: TFile, data: string) {
+    const mine = this.pdf!, theirs = this.other(data); let to: TFile | null = null, failed: Error | null = null; void keep(f.path, this.getViewData(), true).catch((e) => console.error("Base Pen: earlier versions", e));
+    try {
+      let apart = true; try { apart = await around_.other!(this.whole, read(data)); } catch (e) { console.error("Base Pen: ink of another PDF", e); } // not known: each in its own file loses nothing
+      // Someone may go on writing: only when all of it is in the new file does this one belong to the other PDF.
+      for (let ms = 2000, text = "", had = ""; apart && text !== this.getViewData(); ) {
+        this.things.drop(); if (this.leaving) this.end(false); text = this.getViewData(); try { to = await around_.apart!(f, to, text, mine, theirs, had); had = text; ms = 2000; } catch (e) {
+          text = ""; console.error("Base Pen: ink of another PDF", e); if (!failed) new Notice(`Ink of another PDF named “${theirs.split("/").pop()}” arrived, and yours could not get a file of its own: ${(e as Error).message}. It is tried again as long as this stays open.`, 0); failed = e as Error; if (this.leaving) break;
+          let t = 0; await new Promise<void>((r) => { this.hurry = r; t = window.setTimeout(r, ms); }); window.clearTimeout(t); this.hurry = null; ms = Math.min(60000, ms * 2); continue;
+        }
+        failed = null; for (let i = 0; this.id !== null && !this.leaving && i < 100; i++) await new Promise((r) => window.setTimeout(r, 50)); // the line under the pen comes along
+      }
+    } finally { this.parting = null; }
+    if (failed) this.sorry(f, failed, await this.safe(f, this.getViewData())); const came = this.came, back = !this.other(came); // meanwhile ours may have come again
+    if (back || (!to && !failed)) { this.arrive(came, false, f, true); return; } const n = this.pageNow; window.clearTimeout(this.saveLater); this.since = 0; this.arrive(came, true, f, true); if (!to || this.leaving || this.file !== f) return;
+    void this.leaf.openFile(to, { eState: { subpath: "#page=" + n } }).catch((e) => { console.error("Base Pen", e); new Notice(`Your ink on “${mine.split("/").pop()}” is in “${to!.path}”.`, 0); });
+  }
+  get whole(): Doc { return { pages: this.pages, layers: this.layers, paper: this.paper, pdf: this.pdf, set: this.set }; }
+  /** The file changed under an open notebook, by the sync mostly. What is not saved yet goes with it. Nothing, or half a file, never takes the place of the pages on the screen. */
+  private arrived(data: string, ours: Doc | null, open: boolean): Doc {
+    if (!ours || !ours.pages.some((g) => g.strokes.length || g.items?.length)) return read(data);
+    let d: Doc | null = null; if (data.trim()) try { d = read(data); } catch (e) { new Notice(`What arrived for this notebook could not be read (${(e as Error).message}). Your pages stay as they are here.`, 9000); }
+    if (d && open && this.file && replaces(ours, d)) void keep(this.file.path, write(ours), true).catch((e) => console.error("Base Pen: earlier versions", e)); if (d) return open ? merge(d, ours) : d; this.torn = !open; return ours;
+  }
+  /** Only a damaged file is waiting to be put right: when the whole one comes after all, that one counts. */
+  private torn = false;
+  clear() { this.got = null; this.savedAt = -1e9; this.forget(); window.clearTimeout(this.saveLater); this.since = 0; this.missed = 0; this.torn = false; Object.assign(this, empty()); this.set = {}; this.tops = []; this.drop2(); void this.under(undefined); this.layer = 0; this.broken = null; this.done = []; this.wroteOn = null; this.undone = []; this.owed = []; this.cache.clear(); }
   /** Puts a PDF under the pages. Without it the ink stays, on white paper. */
   private async under(path: string | undefined) {
     if (path === this.pdf && (this.back_ || !path)) return; this.pdf = path; this.back_?.close(); this.back_ = null; if (!path) return;
     try {
       const doc = await Back.open(this.app, path); if (this.pdf !== path) { void doc.destroy?.(); return; }
-      if (!this.pages.some((g) => g.pdf)) { const had = this.pages, made = await Back.pages(doc); if (this.pdf !== path) return; this.pages = [...made, ...had.filter((g) => g.strokes.length)]; this.tops = []; this.cache.clear(); this.placed = false; this.changed(); }
-      this.back_ = this.backFor(doc); this.measure();
-    } catch (e) { new Notice(`${(e as Error).message}. What you wrote is still here.`, 9000); }
+      if (!this.pages.some((g) => g.pdf)) {
+        const made = await Back.pages(doc); while (this.id !== null && this.pdf === path) await new Promise((r) => window.setTimeout(r, 50)); if (this.pdf !== path) { void (doc as any).destroy?.(); return; } // a line that is being drawn knows its page by number: it is finished first
+        if (!this.pages.some((g) => g.pdf)) { this.things.drop(); this.unselect(); this.pay(); this.renumber(made); this.set = { ...this.set, leaves: made.length }; this.tops = []; this.cache.clear(); this.placed = false; this.changed(); }
+      } else await this.longer(doc, path);
+      if (this.pdf !== path) return; this.back_ = this.backFor(doc); this.measure();
+    } catch (e) { new Notice(`${(e as Error).message.replace(/\.$/, "")}. What you wrote is still here.`, 9000); }
+  }
+  /** Pages the PDF got since it was last seen go to the end. */
+  private async longer(doc: unknown, path: string) {
+    const all = (doc as { numPages: number }).numPages, top = this.pages.reduce((n, g) => (g.pdf && !g.from ? Math.max(n, g.pdf) : n), 0), had = this.set.leaves; if (top > all) new Notice("The PDF has fewer pages now. What you wrote on the others is still here.", 9000);
+    if (!had) { if (top) this.set = { ...this.set, leaves: Math.max(top, all) }; return; } // from before the count was kept: what is missing may have been deleted
+    const made = all > had ? await Back.pages(doc, had + 1) : []; while (this.id !== null && this.pdf === path) await new Promise((r) => window.setTimeout(r, 50)); if (this.pdf !== path) return;
+    this.set = { ...this.set, leaves: Math.max(had, all) }; const have = new Set(this.pages.map((g) => (g.from ? 0 : g.pdf))), more = made.filter((g) => !have.has(g.pdf)); if (!more.length) return;
+    if (this.pages.some((g) => g.id)) for (const g of more) g.id = fresh2(); this.pages = [...this.pages, ...more]; for (const c of [...this.done, ...this.undone].flat()) if (c.all) c.all = [[...c.all[0], ...more.map((g) => ({ ...g }))], [...c.all[1], ...more.map((g) => ({ ...g }))]];
+    this.tops = []; this.cache.clear(); this.changed();
+  }
+  /** New pages come in front. The steps back know pages by number, so they move along; without steps, pages with nothing on them go. */
+  private renumber(made: Page[]) {
+    const steps = [...this.done, ...this.undone, ...this.touched.flatMap((x) => x.undone)], front = (l: Page[]) => [...made.map((g) => ({ ...g })), ...l]; this.pages = [...made, ...(steps.length ? this.pages : this.pages.filter((g) => g.strokes.length || g.items?.length || g.name || g.read || g.recs?.length))];
+    for (const c of new Set(steps.flat())) { c.page += made.length; if (c.all) c.all = [front(c.all[0]), front(c.all[1])]; } for (const x of this.touched) x.pages += made.length;
   }
   private late = false;
-  changed() { this.state(); if (this.broken !== null) return; if (!this.since) this.since = performance.now(); this.plan(); }
-  /** Saves in a pause of the hand: writing the file in the middle of a word costs a picture. After 10 seconds it does not wait any more. */
+  changed() { this.state(); if (this.broken !== null || this.opening) return; if (!this.since) this.since = performance.now(); this.sign(); this.plan(); }
+  /** Saves in a pause of the hand: writing the file in the middle of a word costs a picture. After 10 seconds it does not wait any more, only until the pen is up; more lines do not put that off. */
   private plan() {
-    window.clearTimeout(this.saveLater); this.saveLater = window.setTimeout(() => { const t = performance.now(); if (this.id !== null || (t - this.lastPen < 900 && t - this.since < 10000)) this.plan(); else this.keepNow(); }, 1000);
+    const over = performance.now() - this.since; window.clearTimeout(this.saveLater); this.saveLater = window.setTimeout(() => { const t = performance.now(); if (this.id !== null || (t - this.lastPen < 900 && t - this.since < 10000)) this.plan(); else this.keepNow(); }, over < 9000 ? 1000 : Math.max(50, 10000 - over));
   }
-  private keepNow() { if (!this.since) return; window.clearTimeout(this.saveLater); this.since = 0; if (this.broken === null && this.file) void this.save().then(() => { if (this.file && this.broken === null) return keep(this.file.path, this.getViewData()); }).catch((e) => console.error("Base Pen: saving", e)); }
+  private keepNow() {
+    if (!this.since) return; if (this.parting) { this.plan(); return; } window.clearTimeout(this.saveLater); this.since = 0; const f = this.file; if (this.broken !== null || !f || this.opening) return; this.busy++; this.sign();
+    this.saving = this.ownFile(f).then(() => this.save()).then(() => this.stamp(f)).then(() => { this.busy--; this.savedAt = performance.now(); this.missed = 0; this.sign(); if (f && this.file === f && !this.opening && this.broken === null) void keep(f.path, this.getViewData()).catch((e) => console.error("Base Pen: earlier versions", e)); }, (e) => {
+      this.busy--; console.error("Base Pen: saving", e); if (this.file !== f || this.opening) { this.sign(); return; } const first = !this.missed++; void keep(f.path, this.getViewData(), first || document.hidden).catch((x) => console.error("Base Pen: earlier versions", x)); if (first) new Notice(`This notebook could not be saved: ${(e as Error).message}. It is tried again as long as it stays open.`, 0);
+      this.since ||= performance.now(); this.sign(); window.clearTimeout(this.saveLater); this.saveLater = window.setTimeout(() => this.keepNow(), Math.min(60000, 2000 * 2 ** this.missed)); });
+  }
+  /** The sign in the corner: saved, waiting or failed. Touched only when that changes, so it costs the pen nothing. */
+  private signEl: HTMLElement | null = null; private signed = ""; private busy = 0; private savedAt = -1e9;
+  private sign() {
+    const now = this.broken !== null || this.opening ? "" : this.missed ? "failed" : this.since || this.busy ? "waiting" : "saved"; if (!this.signEl || now === this.signed) return; this.signed = now; const e = this.signEl; e.empty(); e.className = "bp-sign is-" + (now || "none");
+    e.setAttribute("aria-label", now === "saved" ? "Saved on this device" : now === "waiting" ? "Not saved yet" : now ? "Not saved. It is tried again as long as this notebook stays open." : ""); if (now === "failed") e.textContent = "Not saved";
+  }
+  private saving: Promise<void> = Promise.resolve(); /** saves that failed, one after the other */ private missed = 0;
   /** What another device wrote on this notebook comes in, as one step back. */
-  join(text: string) { const d = read(text); this.edit(() => { const m = merge({ pages: this.pages, layers: this.layers, paper: this.paper, pdf: this.pdf, set: this.set }, d); this.pages.splice(0, this.pages.length, ...m.pages); this.layers = m.layers; }); this.keepNow(); return this.save(); }
+  async join(text: string) { const d = read(text), f = this.file; while (this.reads.size) await new Promise((r) => window.setTimeout(r, 100)); if (this.file !== f || this.opening || this.leaving) throw new Error("The notebook here is not open"); if (this.broken !== null) throw new Error("The notebook here could not be read"); const lock = this.set.lock; this.things.drop(); this.set = { ...this.set, lock: undefined }; let set = this.set; this.edit(() => { const m = merge(this.whole, d); this.marked(this.whole, m); this.pages.splice(0, this.pages.length, ...m.pages); this.layers = m.layers; set = m.set ?? set; }); this.set = { ...set, lock }; this.keepNow(); return this.save(); }
+  /** All that is written is in the file by then, or it fails and says why. */
+  async allIn() { this.things.drop(); this.end(false); const f = this.file; if (!f || this.opening || this.broken !== null) return; const bad = await this.lastSave(); if (!bad) return; if (this.file === f && !this.opening) { this.missed = 1; this.changed(); } throw bad.e; }
+  /** A PDF, picture or recording has another name: the pages here follow, also in the steps back, before the file is read again. */
+  follow(from: string, to: string) {
+    const go = (g: Page) => { if (g.from === from) g.from = to; for (const i of [...(g.items ?? []), ...(g.recs ?? [])] as { path?: string }[]) if (i.path === from) i.path = to; };
+    for (const g of new Set([...this.pages, ...[...this.done, ...this.undone, ...this.touched.flatMap((x) => x.undone)].flat().flatMap((c) => c.all?.flat() ?? [])])) go(g); this.things.inWork?.list.forEach((i) => go({ strokes: [], items: [i] })); if (this.pdf === from) this.pdf = to; this.cache.clear(); this.paint(true);
+  }
   setEphemeralState(s: any) { const m = /page=(\d+)/.exec(s?.subpath ?? ""); if (m) window.setTimeout(() => this.goTo(+m[1]), 60); (super.setEphemeralState as any)?.call(this, s); }
 
   // ---- looks ----
@@ -94,7 +218,8 @@ export class PenView extends TextFileView {
     this.barEl = bar;
     this.box = el.createDiv({ cls: "bp-paper" }); this.base = this.box.createEl("canvas"); this.quick = this.box.createEl("canvas"); this.live = this.box.createEl("canvas");
     this.b = this.base.getContext("2d", { alpha: false })!; this.l = this.live.getContext("2d")!; this.q = this.quick.getContext("2d", { desynchronized: true })!;
-    this.panel = el.createDiv({ cls: "bp-panel" }); this.panel.hide();
+    this.panel = el.createDiv({ cls: "bp-panel" }); this.panel.hide(); this.signEl = el.createDiv({ cls: "bp-sign is-none", attr: { role: "img" } }); this.signed = ""; this.sign();
+    this.newEl = el.createEl("button", { cls: "bp-new" }); this.newEl.onclick = () => this.toNew(); this.tell();
     const on = (t: string, f: (e: any) => void) => this.registerDomEvent(this.live, t as any, f, { passive: false } as any);
     on("pointerdown", (e) => this.down(e)); on("pointermove", (e) => this.move(e)); on("pointerup", (e) => this.up(e, false)); on("pointercancel", (e) => this.up(e, true)); on("lostpointercapture", (e) => this.up(e, false));
     on("pointerleave", (e: PointerEvent) => { if (this.id === null && e.pointerType !== "touch") this.wipe(); });
@@ -103,19 +228,56 @@ export class PenView extends TextFileView {
     for (const t of ["contextmenu", "selectstart", "dragstart"]) on(t, (e) => e.preventDefault());
     on("wheel", (e: WheelEvent) => { e.preventDefault(); if (e.ctrlKey || e.metaKey) this.zoom(Math.exp(-e.deltaY / 200), e.clientX - this.left, e.clientY - this.top); else { const y = this.y; this.x -= e.deltaX; this.y -= e.deltaY; if (this.set.side) { this.keep(); const now = performance.now(), d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : this.y === y ? e.deltaY : 0; if (Math.abs(d) > 3 && now - this.wheeled > 350 && this.pages[this.solo + Math.sign(d)]) { this.wheeled = now; this.goTo(this.solo + 1 + Math.sign(d)); return; } if (this.y !== y) this.wheeled = now; } } this.look(); });
     const quit = (this.app.workspace as any)?.on?.("quit", (all: any) => all?.add?.(() => this.flush())); if (quit) this.registerEvent(quit);
-    this.registerDomEvent(document, "visibilitychange", () => { if (document.hidden) { this.end(false); this.keepNow(); } });
-    this.registerDomEvent(document, "keydown", (e: KeyboardEvent) => this.key(e)); this.registerDomEvent(document, "paste", (e: ClipboardEvent) => { if (this.mine(e.target)) this.pasted(e); });
+    const heard = new Set<Document>(), hear = (d: Document) => { if (heard.has(d)) return; heard.add(d); // also the window of its own that a tab can be moved to
+    this.registerDomEvent(d, "visibilitychange", () => { if (d.hidden) { this.things.away(); this.end(false); if (this.things.inWork) this.changed(); if (this.missed && this.since && this.file && !this.opening && this.broken === null) void keep(this.file.path, this.getViewData(), true).catch((x) => console.error("Base Pen: earlier versions", x)); this.keepNow(); } });
+    this.registerDomEvent(d, "keydown", (e: KeyboardEvent) => this.key(e)); this.registerDomEvent(d, "paste", (e: ClipboardEvent) => { if (this.mine(e.target)) this.pasted(e); }); };
+    hear(document); hear(el.ownerDocument); const moved = (el as any).onWindowMigrated?.(() => hear(el.ownerDocument)); if (moved) this.register(moved);
     const o = new ResizeObserver(() => this.measure()); o.observe(this.box); this.register(() => o.disconnect());
     this.measure(); this.state();
   }
   /** What was written last is in the file before the page goes away: closed, another file in its place, or Obsidian quits. */
-  private async flush() { if (this.id !== null || this.now) this.end(false); if (!this.since || this.broken !== null || !this.file) return; window.clearTimeout(this.saveLater); this.since = 0; try { await this.save(); } catch (e) { console.error("Base Pen: saving at the end", e); new Notice("The last lines could not be saved: " + (e as Error).message, 0); } }
-  async onUnloadFile(f: TFile) { await this.flush(); await (super.onUnloadFile as any)?.call(this, f); }
-  async onClose() { await this.flush(); this.end(false); this.things.close(); this.unselect(); window.clearTimeout(this.saveLater); window.clearTimeout(this.chores); this.owed = []; window.cancelAnimationFrame(this.frame); window.cancelAnimationFrame(this.glide); window.clearTimeout(this.settle); this.cache.clear(); this.back_?.close(); this.back_ = null; this.drop2(); }
+  private async flush() { const f = this.file, bad = await this.lastSave(); if (f && bad) this.sorry(f, bad.e, bad.safe); }
+  /** Tries once. When it fails, the lines go to the earlier versions; safe says whether they are there. */
+  private async lastSave(): Promise<{ e: Error; text: string; safe: boolean } | null> {
+    if (this.id !== null || this.now) this.end(false); await this.saving; this.missed = 0; const f = this.file, off = () => this.broken !== null || !f || this.file !== f || this.opening; if (!f || off()) return null;
+    for (let i = 0, t = -1e9; i < 6 && performance.now() - t > 60; i++) { t = performance.now(); const met = this.parting || (await this.meet(f)); if (this.parting) { this.hurry?.(); await this.parting; } if (off()) return null; if (!met) break; } // a sync can write also while this reads
+    if (!this.since || off()) return null; window.clearTimeout(this.saveLater); this.since = 0; this.busy++;
+    try { await this.save(); this.savedAt = performance.now(); return null; } catch (e) { console.error("Base Pen: saving at the end", e); const text = this.getViewData(); return { e: e as Error, text, safe: await this.safe(f, text) }; } finally { this.busy--; }
+  }
+  /** Time and size of the file after our last save. As long as they are the same, nobody else wrote in it, and it need not be read. */
+  private ownStamp = ""; private async onDisk(f: TFile) { const s = await this.app.vault.adapter.stat(f.path).catch(() => null); return s ? { size: s.size, at: `${f.path}|${s.mtime}|${s.size}` } : null; }
+  private async ownFile(f: TFile) {
+    const s = await this.onDisk(f), off = () => !!this.parting || this.file !== f || this.opening || this.broken !== null; if ((s && s.at === this.ownStamp) || off()) return;
+    const had = this.known, take = (t: string | null) => { if (t === null || t === had || t === this.known || !t.trim() || off()) return; try { read(t); } catch { return; } this.since ||= performance.now(); this.arrive(t, false, f); if (!this.parting) this.changed(); }, all = this.app.vault.read(f).catch(() => null);
+    const t = await Promise.race([all, new Promise<undefined>((r) => window.setTimeout(() => r(undefined), 500))]); if (t === undefined) void all.then(take); else take(t); // saving does not wait for a slow disk: what comes late is joined late
+  }
+  private async stamp(f: TFile) { const t = this.known, s = await this.onDisk(f); this.ownStamp = s && t !== null && t === this.known && new Blob([t]).size === s.size ? s.at : ""; }
+  /** The sync can have changed the file while Obsidian has not handed it over yet, and does not any more once it is closed. What came is joined first, else the last save goes over it. */
+  private async meet(f: TFile): Promise<boolean> {
+    if (!this.since && this.getViewData() === this.known) return false; // nothing is going to be written
+    const copy = this.since ? window.setTimeout(() => { if (this.file === f && !this.opening) void this.safe(f, this.getViewData()); }, 1000) : 0; // reading takes long: the last lines are somewhere before that
+    const t = await Promise.race([this.app.vault.read(f).catch(() => null), new Promise<null>((r) => window.setTimeout(() => r(null), 10000))]); window.clearTimeout(copy);
+    if (t === null || this.file !== f || this.opening) return false; if (t === this.known || !t.trim()) return true; try { read(t); } catch { return true; } this.arrive(t, false, f); return true;
+  }
+  /** The storage of a device can also give no answer at all: closing does not wait for that. */
+  private safe(f: TFile, text: string) { return Promise.race([keep(f.path, text, true).then(() => true, (e) => { console.error("Base Pen: earlier versions", e); return false; }), new Promise<boolean>((r) => window.setTimeout(() => r(false), 10000))]); }
+  private sorry(f: TFile, e: Error, safe: boolean, here = false, what = "The last lines") {
+    const there = this.app.vault.getFileByPath(f.path) ? "open the notebook" : `make a notebook named “${f.basename}” in the same place`;
+    new Notice(`${what} could not be saved: ${e.message}. ${safe ? `This device has ${what === "The last lines" ? "them" : "a copy"}: ${there}, More, This notebook, Earlier versions.` : here ? "No copy could be kept either. Leave this notebook open and free some space: it is tried again." : "No copy could be kept on this device either. Free some space before you write more."}`, 0);
+  }
+  async onUnloadFile(f: TFile) {
+    this.things.leave(); this.things.drop(); this.end(false); this.leaving = true; this.told = 0; // a line begun now would be on no page any more
+    try {
+      const open = !this.opening; let bad = await this.lastSave(), what: string | undefined, gone: { e: unknown } | null = null; try { await super.onUnloadFile(f); } catch (e) { gone = { e }; if (!bad && open) { const text = this.opening ? this.data : this.getViewData(); what = "This notebook"; bad = { e: e as Error, text, safe: !!text && (await this.safe(f, text)) }; } }
+      const here = !!gone && this.file === f && !this.opening; if (bad && (gone || (await this.app.vault.read(f).catch(() => null)) !== bad.text)) this.sorry(f, bad.e, bad.safe, here, what); // Obsidian tried once more, and that may have worked
+      if (gone) { if (here && this.broken === null) { this.missed = 1; this.changed(); } throw gone.e; } this.got = null; if (!bad) around_.done?.(this, f);
+    } finally { this.leaving = false; }
+  }
+  async onClose() { this.things.leave(); this.things.drop(); this.end(false); this.leaving = true; await this.flush(); this.end(false); this.things.close(); this.unselect(); window.clearTimeout(this.saveLater); window.clearTimeout(this.chores); window.clearTimeout(this.dimmer); this.owed = []; window.cancelAnimationFrame(this.frame); window.cancelAnimationFrame(this.glide); window.clearTimeout(this.settle); this.cache.clear(); this.back_?.close(); this.back_ = null; this.drop2(); }
   onResize() { this.measure(); }
   state() {
     this.remember();
-    this.barEl?.toggle(!around_.bare); this.onState?.(); const b = this.buttons; if (!b.pen) return; const mark = (k: string, on: boolean) => { b[k].toggleClass("is-on", on); b[k].setAttribute("aria-pressed", String(on)); };
+    this.barEl?.toggle(!around_.bare); this.onState?.(); this.tell(); const b = this.buttons; if (!b.pen) return; const mark = (k: string, on: boolean) => { b[k].toggleClass("is-on", on); b[k].setAttribute("aria-pressed", String(on)); };
     for (const t of ["pen", "marker", "lasso", "text", "shape"]) mark(t, this.tool === t); mark("eraser", this.tool === "eraser" || this.tool === "part"); b.pen.setCssStyles({ boxShadow: `inset 0 -4px 0 ${this.ink}` }); b.marker.setCssStyles({ boxShadow: `inset 0 -4px 0 ${this.mark}` });
     (b.undo as HTMLButtonElement).disabled = !this.done.length; (b.redo as HTMLButtonElement).disabled = !this.undone.length;
   }
@@ -149,12 +311,12 @@ export class PenView extends TextFileView {
     if (key === "eraser") { title("Eraser"); for (const [t, n] of [["eraser", "Whole line"], ["part", "Only a part"]] as ["eraser" | "part", string][]) row(n, this.rubs === t, () => { this.tool = this.rubs = t; redo(); }); widths([5, 9, 18, 32], this.pref.size, 0.9, (w) => (this.pref.size = w)); flip("Only the highlighter", this.pref.only, () => (this.pref.only = !this.pref.only)); row("Clear this page", false, () => { this.shut(); this.wipePage(); }, "trash-2"); }
     if (key === "lasso") { title("Lasso"); row("Draw around it", this.pref.rope === "free", () => { this.pref.rope = "free"; redo(); }, "lasso"); row("Pull a box", this.pref.rope === "box", () => { this.pref.rope = "box"; redo(); }, "square-dashed"); m.createDiv({ cls: "bp-hint", text: "It takes" }); flip("Writing", this.pref.takeInk, () => (this.pref.takeInk = !this.pref.takeInk)); flip("Text, pictures and the rest", this.pref.takeThings, () => (this.pref.takeThings = !this.pref.takeThings)); row("Take all of this page", false, () => { this.shut(); this.all(); }, "box-select"); if (this.canPaste) row("Paste", false, () => { this.shut(); void this.paste(); }, "clipboard-paste"); }
     if (key === "tape") { title("Cover tape"); row("Pull a box", !this.pref.tapeWay, () => { this.pref.tapeWay = false; redo(); }); row("Draw by hand", this.pref.tapeWay, () => { this.pref.tapeWay = true; redo(); }); if (this.pages.some((g) => g.pdf)) flip("Snap to printed words", this.pref.snap, () => (this.pref.snap = !this.pref.snap)); colours(TAPES, this.pref.tape, (c) => (this.pref.tape = c)); row("Show or cover all here", false, () => { this.shut(); this.things.tapes(); }, "eye"); m.createDiv({ cls: "bp-hint", text: "Tap a tape to look under it." }); }
-    if (key === "paper") { title("Paper"); for (const [k, n] of PAPERS) row(n, this.paper === k, () => { this.paper = k; this.again2(); this.changed(); redo(); }); }
+    if (key === "paper") { title("Paper"); for (const [k, n] of PAPERS) row(n, this.paper === k, () => { if (this.locked()) return; this.paper = k; this.again2(); this.changed(); redo(); }); }
     if (key === "layers") {
       title("Layers"); for (const l of [...this.layers].reverse()) { const d = m.createDiv({ cls: "bp-layer" }), x = d.createEl("button", { cls: "bp-row", text: l.name, attr: { "aria-pressed": String(l.id === this.layer) } }); x.toggleClass("is-on", l.id === this.layer); x.onclick = () => { this.layer = l.id; if (l.off) this.see(l, true); redo(); };
         const eye = d.createEl("button", { attr: { "aria-label": (l.off ? "Show " : "Hide ") + l.name } }); setIcon(eye, l.off ? "eye-off" : "eye"); eye.onclick = () => { this.see(l, !!l.off); redo(); };
         const out = d.createEl("button", { attr: { "aria-label": "Delete " + l.name } }); setIcon(out, "trash-2"); (out as HTMLButtonElement).disabled = this.layers.length < 2; out.onclick = () => { this.dropLayer(l); redo(); }; }
-      row("Add a layer", false, () => { const was = this.layers, id = Math.max(...was.map((l) => l.id)) + 1; let n = was.length + 1; while (was.some((l) => l.name === "Layer " + n)) n++; this.layers = [...was, { id, name: "Layer " + n }]; this.layer = id; this.did([{ page: 0, a: this.pages[0].strokes, b: this.pages[0].strokes, layers: [was, this.layers] }]); redo(); }, "plus");
+      row("Add a layer", false, () => { if (this.locked()) return; const was = this.layers, id = Math.max(...was.map((l) => l.id)) + 1; let n = was.length + 1; while (was.some((l) => l.name === "Layer " + n)) n++; this.layers = [...was, { id, name: "Layer " + n }]; this.layer = id; this.did([{ page: 0, a: this.pages[0].strokes, b: this.pages[0].strokes, layers: [was, this.layers] }]); redo(); }, "plus");
       m.createDiv({ cls: "bp-hint", text: "You write, erase and lasso only on the marked layer." });
     }
     if (key === "more") {
@@ -165,7 +327,7 @@ export class PenView extends TextFileView {
       row("Line ahead: " + ["off", "normal", "more", "strong"][[0, 16, 22, 28].indexOf(this.lead)], this.lead > 0, () => { this.lead = this.lead === 0 ? 16 : this.lead === 16 ? 22 : this.lead === 22 ? 28 : 0; this.count(); redo(); }, "zap");
       row("Test: add 3000 strokes", false, () => { this.shut(); this.fill(); }, "waves"); row("Numbers", this.panel.isShown(), () => { this.shut(); this.numbers(); }, "activity"); }
     }
-    const top = b.getBoundingClientRect().top - this.contentEl.getBoundingClientRect().top; m.setCssStyles({ top: Math.max(4, Math.min(top, this.contentEl.clientHeight - m.offsetHeight - (around_.bare ? 48 : 4))) + "px" });
+    const by = (b.matches(".bd-off, .bd-over") && b.closest(".bd-tools")?.querySelector<HTMLElement>('[aria-label="More"]')) || b, top = by.getBoundingClientRect().top - this.contentEl.getBoundingClientRect().top; m.setCssStyles({ top: Math.max(4, Math.min(top, this.contentEl.clientHeight - m.offsetHeight - (around_.bare ? 48 : 4))) + "px" });
   }
   /** More rows, from the plugin or the web page. */
   extra: [string, string, () => void][] = [];
@@ -174,7 +336,7 @@ export class PenView extends TextFileView {
   private again2() { this.unselect(); for (const n of this.cache.keys()) this.redo(n, [0, 0, W, this.tall(n)]); this.paint(true); }
   private see(l: Layer, on: boolean) { this.layers = this.layers.map((x) => (x.id === l.id ? { id: x.id, name: x.name, ...(on ? {} : { off: 1 as const }) } : x)); this.again2(); this.changed(); }
   private dropLayer(l: Layer) {
-    const was = this.layers, now = was.filter((x) => x.id !== l.id), step: Step = this.pages.map((g, page) => ({ page, a: g.strokes, b: g.strokes.filter((s) => (s.l ?? 0) !== l.id) })).filter((c) => c.a.length !== c.b.length); let lost = 0;
+    if (this.locked()) return; const was = this.layers, now = was.filter((x) => x.id !== l.id), step: Step = this.pages.map((g, page) => ({ page, a: g.strokes, b: g.strokes.filter((s) => (s.l ?? 0) !== l.id) })).filter((c) => c.a.length !== c.b.length); let lost = 0;
     if (!step.length) step.push({ page: 0, a: this.pages[0].strokes, b: this.pages[0].strokes }); step[0].layers = [was, now]; for (const c of step) { lost += c.a.length - c.b.length; this.pages[c.page].strokes = c.b; }
     this.layers = now; if (this.layer === l.id) this.layer = now[now.length - 1].id; this.again2(); this.did(step); if (lost) new Notice(`${l.name} is deleted with ${lost} ${lost === 1 ? "stroke" : "strokes"}. Undo brings it back.`, 6000);
   }
@@ -206,7 +368,7 @@ export class PenView extends TextFileView {
   books = new Map<string, Back | null>();
   backOf(g: Page): Back | null {
     if (!g.from) return this.back_; const had = this.books.get(g.from); if (had !== undefined) return had; const path = g.from; this.books.set(path, null);
-    void Back.open(this.app, path).then((doc) => { if (!this.books.has(path)) { void doc.destroy?.(); return; } this.books.set(path, this.backFor(doc, path)); this.paint(true); }, (e: Error) => { new Notice(`${e.message}. What you wrote is still here.`, 9000); }); return null;
+    void Back.open(this.app, path).then((doc) => { if (!this.books.has(path)) { void doc.destroy?.(); return; } this.books.set(path, this.backFor(doc, path)); this.paint(true); }, (e: Error) => { new Notice(`${e.message.replace(/\.$/, "")}. What you wrote is still here.`, 9000); }); return null;
   }
   private backFor(doc: unknown, from?: string) { return new Back(doc, () => this.id !== null, (n) => { this.pages.forEach((g, i) => { if (g.pdf === n && g.from === from) this.redo(i, [0, 0, W, this.tall(i)]); }); this.calm(); }); }
   private drop2() { for (const b of this.books.values()) b?.close(); this.books.clear(); this.photos.clear(); }
@@ -263,6 +425,7 @@ export class PenView extends TextFileView {
       } else { const p = this.picture(n, sharp); c.drawImage(p.cv, Math.round(px), Math.round(py), Math.round(W * z * d), Math.round(hh * z * d)); }
     }
     this.placeSel(); this.things.follow(); if (this.now && !this.now.k && !this.snap) { c.save(); this.aim(c, this.on); c.beginPath(); this.room(c); c.clip(); pen(c, this.now); pieces(c, this.now, 1, count(this.now)); c.restore(); }
+    if (this.lit.size) for (let n = a; n <= e; n++) this.halo(c, n);
   }
   /** What the PDF has to draw: pages on the screen, the part you zoomed into, then the next page. */
   private order(a: number, e: number) {
@@ -309,21 +472,25 @@ export class PenView extends TextFileView {
   private at(e: PointerEvent): [number, number] { return [(e.clientX - this.left - this.x) / this.z, (e.clientY - this.top - this.y) / this.z - this.topOf(this.on)]; }
   private draws(e: PointerEvent) { return !this.set.lock && this.tool !== "hand" && (e.pointerType === "pen" || (e.pointerType === "mouse" && e.button === 0) || (e.pointerType === "touch" && this.finger)); }
   private down(e: PointerEvent) {
-    e.preventDefault(); const r = this.box.getBoundingClientRect(); this.left = r.left; this.top = r.top; const t = performance.now();
+    e.preventDefault(); const r = this.box.getBoundingClientRect(); this.left = r.left; this.top = r.top; const t = performance.now(), touch = e.pointerType === "touch";
+    if (e.pointerType === "pen" || (this.draws(e) && !(touch && wide(e)))) this.dim();
     if (!this.draws(e)) {
-      if (e.pointerType !== "touch" && this.tool !== "hand" && !this.set.lock) return;
-      if (this.id !== null || (t - this.lastPen < 400 && this.tool !== "hand") || e.width > 70 || e.height > 70) { this.palms++; return; }
+      if (!touch && this.tool !== "hand" && !this.set.lock) return;
+      if (this.id !== null || (t - this.lastPen < 400 && this.tool !== "hand") || wide(e)) { this.palms++; return; }
       window.cancelAnimationFrame(this.glide); this.glide = 0; this.hands.set(e.pointerId, { x: e.clientX, y: e.clientY }); this.most = Math.max(this.hands.size, this.hands.size === 1 ? 1 : this.most); if (this.hands.size === 1) { this.most = 1; this.sway = 0; this.from = { x: this.x, y: this.y, z: this.z, t }; this.moved = 0; } this.vx = this.vy = 0; this.vt = t; this.tapAt = [e.clientX, e.clientY]; this.hold(e); return;
     }
-    if (this.broken !== null) { new Notice("This page could not be read, so nothing is written on it."); return; }
-    if (this.id !== null) { if (e.pointerType === "touch") return; this.end(true); }
+    if (touch && (this.id !== null || t - this.lastPen < 400 || wide(e))) { this.palms++; return; } // where a finger draws, the hand that rests beside the pen does not
+    if (this.refused()) return;
+    if (this.id !== null) { if (this.kind === "touch") this.fingerUp(t - this.began >= 500 && this.strayed >= STILL); else this.end(true); }
+    if (e.pointerType === "pen") while (this.touched.length && t - this.touched[this.touched.length - 1].t < 500 && this.untouch()); // the hand often lands just before the pen
     // The hand often lands just before the pen: what it moved goes back.
     if (this.hands.size) { if (this.from && t - this.from.t < 500) { this.x = this.from.x; this.y = this.from.y; this.z = this.from.z; } this.palms += this.hands.size; this.hands.clear(); this.paint(false); }
     window.cancelAnimationFrame(this.glide); this.glide = 0; if (e.pointerType === "pen") this.lastPen = t;
-    this.on = this.pageAt((e.clientY - this.top - this.y) / this.z); this.id = e.pointerId; this.kind = e.pointerType; this.seen = 0; this.hold(e);
+    this.unselect(); this.things.drop(); // first: putting open text away ends whatever is under way
+    this.on = this.pageAt((e.clientY - this.top - this.y) / this.z); this.id = e.pointerId; this.kind = e.pointerType; this.seen = 0; this.began = t; this.spot0 = [e.clientX, e.clientY]; this.strayed = 0; this.flat = false; this.hold(e);
     let [x, y] = this.at(e); this.last = [x, y]; this.shut(); this.snap = null;
-    this.unselect(); this.things.drop(); const back = e.button === 5 || (e.buttons & 32) !== 0 || (e.pointerType === "pen" && e.button === 2);
-    if (back || this.tool === "eraser" || this.tool === "part") { this.rubbing = this.pages[this.on].strokes; this.rub([[x, y]]); this.ring(e.clientX - this.left, e.clientY - this.top, this.rubber, false); return; }
+    const back = e.button === 5 || (e.buttons & 32) !== 0 || (e.pointerType === "pen" && e.button === 2);
+    if (back || this.tool === "eraser" || this.tool === "part") { const own = this.layers.find((l) => l.id === this.layer)!; if (own.off) { this.see(own, true); this.end(false); return; } /* what is not seen is not rubbed out: it shows first */ this.rubbing = this.pages[this.on].strokes; this.rub([[x, y]]); this.ring(e.clientX - this.left, e.clientY - this.top, this.rubber, false); return; }
     if (this.tool === "lasso" || (this.tool === "tape" && this.pref.tapeWay)) { this.loop = [x, y]; return; }
     if (this.tool === "text" || this.tool === "tape") { this.pull = [x, y, x, y]; return; }
     if (this.guide) [x, y] = this.guide(x, y, true);
@@ -350,7 +517,7 @@ export class PenView extends TextFileView {
       else if (this.id === null && e.pointerType !== "touch") { if (e.pointerType === "pen") this.lastPen = performance.now(); if (!this.hands.size) this.ring(e.clientX - this.left, e.clientY - this.top, this.tool === "eraser" || this.tool === "part" ? this.rubber : 2.5, this.tool === "pen"); }
       return;
     }
-    e.preventDefault(); const t = performance.now(); if (e.pointerType === "pen") this.lastPen = t;
+    e.preventDefault(); const t = performance.now(); if (e.pointerType === "pen") this.lastPen = t; this.strayed = Math.max(this.strayed, Math.hypot(e.clientX - this.spot0[0], e.clientY - this.spot0[1])); this.flat ||= wide(e);
     const all = e.getCoalescedEvents?.() ?? [], list = all.length ? all : [e]; this.seen += list.length;
     if (this.rubbing) { this.rub(list.map((q) => this.at(q))); this.ring(e.clientX - this.left, e.clientY - this.top, this.rubber, false); return; }
     if (this.pull) { const [x, y] = this.at(e); this.pull[2] = x; this.pull[3] = y; this.frameBox(this.pull); return; }
@@ -365,12 +532,24 @@ export class PenView extends TextFileView {
   }
   private time(e: PointerEvent, t: number, _n: number) { const end = performance.now(), l = end - e.timeStamp; this.cost.push(end - t); if (l >= 0 && l < 1000) this.lag.push(l); if (this.cost.length > 4000) { this.cost.splice(0, 2000); this.lag.splice(0, 2000); } }
   private up(e: PointerEvent, cancelled: boolean) {
-    if (e.pointerId === this.id) { if (cancelled) this.cut++; if (e.pointerType === "pen") this.lastPen = performance.now(); this.end(true); return; }
+    if (e.pointerId === this.id) { if (cancelled) this.cut++; if (e.pointerType === "pen") this.lastPen = performance.now(); if (this.kind === "touch") this.fingerUp(!((cancelled || this.flat) && this.strayed < STILL)); else this.end(true); return; }
     if (!this.hands.delete(e.pointerId)) return;
     if (!this.hands.size && this.most === 2) { const t = performance.now(); if (!cancelled && this.sway < 12 && this.from && t - this.from.t < 300) { if (t - this.pair < 450) { this.pair = 0; this.back(); } else this.pair = t; } this.look(); return; }
     if (!this.hands.size && !cancelled && this.moved > 60 && Math.abs(this.across) > 60 && this.z * W + 24 <= this.vw + 1) { const d = this.across, u = this.along; this.across = this.along = 0; if (Math.abs(d) > 2.5 * Math.abs(u)) { this.goTo(this.pageNow + (d < 0 ? 1 : -1)); return; } }
     if (!this.hands.size && !cancelled && this.moved < 5 && performance.now() - this.vt < 400) { const n = this.pageAt((this.tapAt[1] - this.top - this.y) / this.z); this.things.tap(n, (this.tapAt[0] - this.left - this.x) / this.z, (this.tapAt[1] - this.top - this.y) / this.z - this.topOf(n), true); }
     if (!this.hands.size && !cancelled && this.moved > 8 && performance.now() - this.vt < 60 && Math.hypot(this.vx, this.vy) > 0.15) this.slide(); this.look();
+  }
+  // Finger draws is on: what a finger draws stays, what the resting hand leaves goes again.
+  private began = 0; private spot0: [number, number] = [0, 0]; private strayed = 0; private flat = false; private touched: { t: number; step: Step; undone: Step[]; pages: number }[] = [];
+  /** A touch line ends. meant: a finger drew it, as far as can be known now. */
+  private fingerUp(meant: boolean) {
+    const was = this.done[this.done.length - 1], undone = this.undone, pages = this.pages.length; this.end(meant); const step = this.done[this.done.length - 1]; this.touched = this.touched.filter((x) => this.began - x.t < 500); if (!step || step === was) return;
+    this.touched.push({ t: this.began, step, undone, pages }); if (!meant) this.untouch();
+  }
+  /** The last touch line goes, and with it the empty page it made at the end. False when something else came after it. */
+  private untouch() {
+    const x = this.touched.pop(); if (!x || this.done[this.done.length - 1] !== x.step) return false; const z = this.pages[this.pages.length - 1];
+    if (!x.step[0].all && this.pages.length > x.pages && !z.strokes.length && !z.items?.length) this.pages.pop(); this.palms++; this.done.pop(); this.turn(x.step, true); this.undone = x.undone; this.state(); return true;
   }
   /** The stroke counts from here on. A stroke that iPadOS breaks off is kept too: what you wrote is never thrown away. */
   end(user: boolean) {
@@ -390,7 +569,7 @@ export class PenView extends TextFileView {
   }
   /** Always one empty page at the end, except after the last page of a PDF. */
   grow() { const g = this.pages[this.pages.length - 1]; if (!g.pdf && (g.strokes.length || g.items?.length)) this.pages.push({ strokes: [], ...(this.pages.some((q) => q.id) ? { id: fresh2() } : {}) }); }
-  did(s: Step, later = false) { if (around_.wrote && this.file) around_.wrote(this, s[0].all ? this.pageNow : s[0].page + 1); this.done.push(s); if (this.done.length > 300) this.done.shift(); this.undone = []; if (later) { if (!this.since) this.since = performance.now(); this.rested(); return; } this.changed(); this.count(); }
+  did(s: Step, later = false) { this.torn = false; const on = s[0].all ? this.pageNow : s[0].page + 1; this.wroteOn = [on]; if (around_.wrote && this.file) around_.wrote(this, on); this.done.push(s); if (this.done.length > 300) this.done.shift(); this.undone = []; if (later) { if (!this.since) this.since = performance.now(); this.sign(); this.plan(); this.rested(); return; } this.changed(); this.count(); }
   /** Lines that are on the screen but not yet in the picture of their page. */
   private owed: [number, Stroke][] = []; private chores = 0;
   private pay() { for (const [n, s] of this.owed.splice(0)) { const p = this.cache.get(n); if (!p) continue; const g = p.cv.getContext("2d", { alpha: false })!; g.setTransform(p.scale, 0, 0, p.scale, 0, 0); pen(g); whole(g, s); } }
@@ -421,13 +600,15 @@ export class PenView extends TextFileView {
       for (let i = 0; i < list.length; i++) { const s = list[i], left = (s.l ?? 0) !== this.layer || (this.pref.only && !s.k) ? null : part ? cut(s, a, b, x, y, this.pref.size) : touches(s, a, b, x, y, this.pref.size) ? [] : null; if (left) { next ??= list.slice(0, i); next.push(...left); hit.push(s); } else next?.push(s); }
       if (next) list = next;
     }
-    if (hit.length) { this.pages[n].strokes = list; this.fresh(n, around(hit)); }
+    if (hit.length) { list = unfilled(was, list); this.pages[n].strokes = list; this.fresh(n, around(hit)); }
   }
   private fresh(n: number, box: Box) { this.redo(n, box); this.paint(true); }
   private turn(s: Step, back: boolean) {
     this.unselect(); const y = s[0]?.layers; if (y) { this.layers = back ? y[0] : y[1]; if (!this.layers.some((l) => l.id === this.layer)) this.layer = this.layers[this.layers.length - 1].id; }
-    const every = s[0]?.all; if (every) { this.pages = (back ? every[0] : every[1]).map((g) => ({ ...g })); this.tops = []; this.cache.clear(); this.owed = []; this.placed = true; this.things.changed(); }
-    else for (const c of s) { const from = back ? c.b : c.a, to = back ? c.a : c.b, x = new Set(from), y = new Set(to); this.pages[c.page].strokes = to; const d = [...from.filter((q) => !y.has(q)), ...to.filter((q) => !x.has(q))]; if (d.length) this.redo(c.page, around(d)); }
+    const every = s[0]?.all; if (every) { this.pages = restored(this.pages, back ? every[0] : every[1]).map((g) => ({ ...g })); this.tops = []; this.cache.clear(); this.owed = []; this.placed = true; this.things.changed(); }
+    else { const had = this.pages.length; for (const c of s) { const from = back ? c.b : c.a, to = back ? c.a : c.b, x = new Set(from), y = new Set(to);
+      while (c.page >= this.pages.length) this.pages.push({ strokes: [], ...(this.pages.some((q) => q.id) ? { id: fresh2() } : {}) }); // a page that came by itself is in no step: it comes again
+      this.pages[c.page].strokes = to; const d = [...from.filter((q) => !y.has(q)), ...to.filter((q) => !x.has(q))]; if (d.length) this.redo(c.page, around(d)); } this.grow(); if (this.pages.length !== had) this.tops = []; }
     if (y) this.again2(); else this.paint(true); this.changed(); if (this.menuOf === "layers") this.menu("layers", true);
   }
   /** Pages have no name of their own until they change places. From then on each keeps one, so that what is tied to a page stays with it. */
@@ -444,9 +625,10 @@ export class PenView extends TextFileView {
   get can() { return [this.done.length > 0, this.undone.length > 0]; }
   /** 1: as wide as the screen, 0: the whole page, else so many times that width. */
   fit(k: number) { const n = this.pageNow, h = this.tall(n - 1); this.z = k ? ((this.vw - 24) / W) * k : Math.min((this.vw - 24) / W, (this.vh - 24) / h); this.x = (this.vw - W * this.z) / 2; this.goTo(n); }
-  /** Any change to pages, as one step back. */
+  private locked() { if (this.set.lock) new Notice("This notebook is only for reading now. More, This notebook changes that."); return !!this.set.lock; }
+  /** Any change to pages, as one step back. What is typed or held is put away first: it knows its page by number, and that may change. */
   edit(go: () => void) {
-    if (this.set.lock) { new Notice("This notebook is only for reading now. More, This notebook changes that."); return; } this.end(false); this.pay(); const copy = () => this.pages.map((g) => ({ ...g })), a = copy(), old = [...this.pages]; go(); this.named(old); if (!this.pages.length) this.pages = [{ strokes: [] }]; this.grow(); this.tops = []; this.cache.clear(); const b = copy(); this.paint(true); this.did([{ page: 0, a: [], b: [], all: [a, b] }]); this.look(); this.things.changed();
+    if (this.locked() || this.refused()) return; this.end(false); this.things.drop(); this.unselect(); this.pay(); const copy = () => this.pages.map((g) => ({ ...g })), a = copy(), old = [...this.pages]; go(); this.named(old); if (!this.pages.length) this.pages = [{ strokes: [] }]; this.grow(); this.tops = []; this.cache.clear(); const b = copy(); this.paint(true); this.did([{ page: 0, a: [], b: [], all: [a, b] }]); this.look(); this.things.changed();
   }
   back() { if (this.set.lock) return; this.end(false); this.things.drop(); const s = this.done.pop(); if (!s) return; this.undone.push(s); this.turn(s, true); }
   again() { if (this.set.lock) return; this.end(false); this.things.drop(); const s = this.undone.pop(); if (!s) return; this.done.push(s); this.turn(s, false); }
@@ -459,13 +641,15 @@ export class PenView extends TextFileView {
     for (let i = 0; i < l.length; i += 2) { const x = l[i] * k + this.x * this.dpr, y = l[i + 1] * k + oy; xs.push(x); ys.push(y); c.lineTo(x, y); } c.stroke(); c.restore();
     this.stain = [0, 0, 0, 0]; this.stain = [Math.max(0, xs.reduce((a, b) => Math.min(a, b)) - 6), Math.max(0, ys.reduce((a, b) => Math.min(a, b)) - 6), xs.reduce((a, b) => Math.max(a, b)) + 6, ys.reduce((a, b) => Math.max(a, b)) + 6];
   }
+  /** The layer that is written on. What is on it while it is hidden is not taken or wiped: nobody sees it go. */
+  private get own() { return this.layers.find((l) => l.id === this.layer)!; }
   private select(n: number, loop: number[]) {
-    const tiny = loop.length < 8, list = tiny || !this.pref.takeInk ? [] : this.pages[n].strokes.filter((s) => (s.l ?? 0) === this.layer && inside(s, loop)), things = tiny || !this.pref.takeThings ? [] : (this.pages[n].items ?? []).filter((i) => within(loop, i.x + i.w / 2, i.y + i.h / 2));
+    const tiny = loop.length < 8, list = tiny || !this.pref.takeInk || this.own.off ? [] : this.pages[n].strokes.filter((s) => (s.l ?? 0) === this.layer && inside(s, loop)), things = tiny || !this.pref.takeThings ? [] : (this.pages[n].items ?? []).filter((i) => within(loop, i.x + i.w / 2, i.y + i.h / 2));
     if (list.length || things.length > 1) this.hold2(n, list, things); else this.things.tap(n, loop[0], loop[1], false, loop);
   }
   /** Everything on the page in front. */
-  all() { const n = this.pageNow - 1, g = this.pages[n], l = g.strokes.filter((s) => (s.l ?? 0) === this.layer); if (l.length || g.items?.length) { this.tool = "lasso"; this.state(); this.hold2(n, l, g.items ?? []); } }
-  private wipePage() { const n = this.pageNow - 1; if (this.pages[n].strokes.some((s) => (s.l ?? 0) === this.layer)) this.edit(() => { this.pages[n].strokes = this.pages[n].strokes.filter((s) => (s.l ?? 0) !== this.layer); }); }
+  all() { const n = this.pageNow - 1, g = this.pages[n], l = this.own.off ? [] : g.strokes.filter((s) => (s.l ?? 0) === this.layer); if (l.length || g.items?.length) { this.tool = "lasso"; this.state(); this.hold2(n, l, g.items ?? []); } }
+  private wipePage() { const n = this.pageNow - 1; if (this.own.off) { this.see(this.own, true); return; } if (this.pages[n].strokes.some((s) => (s.l ?? 0) === this.layer)) this.edit(() => { this.pages[n].strokes = this.pages[n].strokes.filter((s) => (s.l ?? 0) !== this.layer); }); }
   /** What is held gives way to something else, as one step back. add: what is held stays too. */
   private swap(strokes: Stroke[], things: Item[], to: number, add = false) {
     const s = this.sel!, out = new Set<unknown>([...s.list, ...s.things]), from = s.page, box = s.box, same = to === from && !add && strokes.length === s.list.length && things.length === s.things.length;
@@ -474,6 +658,7 @@ export class PenView extends TextFileView {
       if (!add) { g.strokes = g.strokes.filter((q) => !out.has(q)); if (s.things.length) { const l = g.items?.filter((q) => !out.has(q)); g.items = l?.length ? l : undefined; } }
       const h = this.pages[to]; if (strokes.length) h.strokes = [...h.strokes, ...strokes]; if (things.length) h.items = [...(h.items ?? []), ...things];
     };
+    if (!add && things.length === s.things.length) things.forEach((t, i) => changed(s.things[i], t));
     this.unselect(); if (s.things.length || things.length) { this.edit(go); return; }
     const a = this.pages[from].strokes, c = this.pages[to].strokes; go(); const step: Step = [{ page: from, a, b: this.pages[from].strokes }]; if (to !== from) step.push({ page: to, a: c, b: this.pages[to].strokes }); if (to === this.pages.length - 1) this.grow(); this.redo(from, box); if (strokes.length) this.redo(to, around(strokes)); this.paint(true); this.did(step);
   }
@@ -514,18 +699,18 @@ export class PenView extends TextFileView {
   }
 
   // ---- copy and paste, also between notebooks ----
-  private clip() { const s = this.sel; if (!s) return; held.now = { strokes: s.list, things: s.things, box: s.box }; try { void navigator.clipboard?.writeText(MARKED).catch(() => {}); } catch { /* only inside then */ } }
+  private clip() { const s = this.sel; if (!s) return; held.now = { strokes: s.list, things: s.things, box: s.box }; offer(s.things); }
   /** One thing for the next paste. */
-  clipThing(i: Item) { held.now = { strokes: [], things: [i], box: [i.x, i.y, i.x + i.w, i.y + i.h] }; try { void navigator.clipboard?.writeText(MARKED).catch(() => {}); } catch { /* only inside then */ } }
+  clipThing(i: Item) { held.now = { strokes: [], things: [i], box: [i.x, i.y, i.x + i.w, i.y + i.h] }; offer([i]); }
   get canPaste() { return !!held.now && !this.set.lock; }
   paste() {
-    const d = held.now; if (!d || this.set.lock) return; const n = this.pageNow - 1, w = d.box[2] - d.box[0], h = d.box[3] - d.box[1], mid = (this.vh / 2 - this.y) / this.z - this.topOf(n), x0 = Math.max(0, (W - w) / 2), y0 = Math.max(10, Math.min(this.tall(n) - h - 10, mid - h / 2));
+    const d = held.now; if (!d || this.set.lock || this.refused()) return; if (d.strokes.length && this.own.off) this.see(this.own, true); const n = this.pageNow - 1, w = d.box[2] - d.box[0], h = d.box[3] - d.box[1], mid = (this.vh / 2 - this.y) / this.z - this.topOf(n), x0 = Math.max(0, (W - w) / 2), y0 = Math.max(10, Math.min(this.tall(n) - h - 10, mid - h / 2));
     const l = d.strokes.map((q) => ({ ...shift(q, (x, y) => [x0 + x - d.box[0], y0 + y - d.box[1]], 1), l: this.layer || undefined, t: undefined, text: undefined })), t = d.things.map((i) => placed(i, x0 + i.x - d.box[0], y0 + i.y - d.box[1], 1)); this.edit(() => { const g = this.pages[n]; g.strokes = [...g.strokes, ...l]; if (t.length) g.items = [...(g.items ?? []), ...t]; }); this.tool = "lasso"; this.state(); this.hold2(n, l, t);
   }
   /** This page is in front and nobody is typing. */
-  private mine(at: EventTarget | null) { const w = (this.app as any).workspace; return (!w?.activeLeaf || w.activeLeaf === (this as any).leaf) && this.box?.isConnected && !(at instanceof HTMLElement && at.closest("input, textarea, select, [contenteditable='true'], .modal-container, .prompt")) && !document.querySelector(".modal-container, .prompt"); }
+  private mine(at: EventTarget | null) { const w = (this.app as any).workspace; return (!w?.activeLeaf || w.activeLeaf === (this as any).leaf) && this.box?.isConnected && !(at as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable='true'], .modal-container, .prompt") && !this.box.ownerDocument.querySelector(".modal-container, .prompt"); }
   private pasted(e: ClipboardEvent) {
-    const c = e.clipboardData, n = this.pageNow - 1; if (!c || this.set.lock) return; const f = [...c.files].find((f) => f.type.startsWith("image/")), t = c.getData("text/plain"); if (f) void this.things.picture(n, f).catch((x: Error) => new Notice(x.message)); else if (held.now && (!t || t === MARKED)) this.paste(); else if (t.trim() && t !== MARKED) this.things.words(n, t.trim()); else return; e.preventDefault();
+    const c = e.clipboardData, n = this.pageNow - 1; if (!c || this.set.lock) return; const f = [...c.files].find((f) => f.type.startsWith("image/")), t = c.getData("text/plain"); if (f) void this.things.picture(n, f).catch((x: Error) => new Notice(x.message)); else if (held.now && (!t || t === offered)) this.paste(); else if (t.trim() && t !== offered) this.things.words(n, t.trim()); else return; e.preventDefault();
   }
   private key(e: KeyboardEvent) {
     if (!this.mine(e.target) || e.altKey) return; const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey, n = this.pageNow, lock = !!this.set.lock; let did = true;
@@ -570,7 +755,11 @@ export class PenView extends TextFileView {
 }
 
 const held: { now: { strokes: Stroke[]; things: Item[]; box: Box } | null } = { now: null }, MARKED = "Copied from a notebook";
+/** What the system's clipboard gets: the typed words when there are some, for other programs, else a note. It also tells paste that ours is the newest. */
+let offered = MARKED; function offer(l: Item[]) { offered = l.flatMap((i) => ("text" in i && i.text ? [i.text] : i.t === "table" ? [i.cells.map((r) => r.join("\t")).join("\n")] : [])).join("\n") || MARKED; try { void navigator.clipboard?.writeText(offered).catch(() => {}); } catch { /* only inside then */ } }
 /** A closed line. */
+/** The fill of a shape goes with the last piece of its line. */
+function unfilled(was: Stroke[], now: Stroke[]) { const of = (q: Stroke) => (s: Stroke) => s.w > 0 && s.l === q.l && [0, s.p.length / 3 >> 1, s.p.length / 3 - 1].every((i) => touches(q, s.p[i * 3], s.p[i * 3 + 1], s.p[i * 3], s.p[i * 3 + 1], 1)); return now.filter((q) => !q.f || q.w > 0 || now.some(of(q)) || !was.some(of(q))); }
 const shut2 = (s: Stroke) => { const p = s.p, l = p.length; return !s.k && l > 12 && (!!s.f || Math.hypot(p[0] - p[l - 3], p[1] - p[l - 2]) < Math.max(6, 0.08 * Math.hypot(s.box[2] - s.box[0], s.box[3] - s.box[1]))); };
 const bounds = (l: Stroke[], t: Item[]): Box => { const b = around(l); for (const i of t) { b[0] = Math.min(b[0], i.x); b[1] = Math.min(b[1], i.y); b[2] = Math.max(b[2], i.x + i.w); b[3] = Math.max(b[3], i.y + i.h); } return b; };
 export const within = (l: number[], x: number, y: number) => { let odd = false; for (let a = 0, b = l.length - 2; a < l.length; b = a, a += 2) if (l[a + 1] > y !== l[b + 1] > y && x < ((l[b] - l[a]) * (y - l[a + 1])) / (l[b + 1] - l[a + 1]) + l[a]) odd = !odd; return odd; };

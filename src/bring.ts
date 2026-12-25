@@ -2,30 +2,35 @@ import { Modal, Notice, Platform, TFile, htmlToMarkdown, loadPdfJs, moment, norm
 import { giveOut } from "./study";
 import type BaseDesk from "./main";
 import { Confirm, Pick } from "./modals";
+import { Keeping, type Steps } from "./held";
+import { CheckSheet } from "./check";
+import { again, backups, bringBack, few, made, stopped } from "./backup";
 
 // ---- opening zip files: EPUB, Word, Excel and PowerPoint are all zips ----
 const MOST = 300e6;
-export async function unzip(data: ArrayBuffer) {
-  const v = new DataView(data), at: Map<string, [number, number, number, number]> = new Map(); let e = data.byteLength - 22;
+export async function unzip(data: ArrayBuffer, most = MOST) {
+  const v = new DataView(data), at: Map<string, [number, number, number, number, number]> = new Map(); let e = data.byteLength - 22;
   while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
   if (e < 0) throw new Error("This file is damaged or not what its name says.");
-  let p = v.getUint32(e + 16, true);
+  let p = v.getUint32(e + 16, true); const count = Math.max(v.getUint16(e + 8, true), v.getUint16(e + 10, true));
   for (let i = v.getUint16(e + 10, true); i > 0; i--) {
     if (v.getUint32(p, true) !== 0x02014b50) break;
     const n = v.getUint16(p + 28, true), name = new TextDecoder().decode(new Uint8Array(data, p + 46, n));
-    at.set(name, [v.getUint16(p + 10, true), v.getUint32(p + 20, true), v.getUint32(p + 42, true), v.getUint32(p + 24, true)]);
+    at.set(name, [v.getUint16(p + 10, true), v.getUint32(p + 20, true), v.getUint32(p + 42, true), v.getUint32(p + 24, true), v.getUint32(p + 16, true)]);
     p += 46 + n + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
   }
   let used = 0;
   const bytes = async (name: string): Promise<ArrayBuffer | null> => {
     const f = at.get(name) ?? at.get(decodeURIComponent(name)); if (!f) return null;
-    const [how, size, head, full] = f; if ((used += full) > MOST) throw new Error("This file is too big to open here.");
+    const [how, size, head, full] = f; if (used + full > most) throw new Error("This file is too big to open here."); used += full;
     const from = head + 30 + v.getUint16(head + 26, true) + v.getUint16(head + 28, true), raw = data.slice(from, from + size);
     if (how === 0) return raw; if (how !== 8) throw new Error("This file is packed in a way that cannot be read here.");
     return new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw" as CompressionFormat))).arrayBuffer();
   };
   const text = async (name: string) => { const b = await bytes(name); return b ? new TextDecoder().decode(b) : ""; };
-  return { names: [...at.keys()], bytes, text, xml: async (name: string) => new DOMParser().parseFromString(await text(name), "application/xml") };
+  /** What the list says about a file, and the name that stands at the file itself. `count` is how many the zip claims to have. */
+  const about = (name: string) => { const [, , head, size, sum] = at.get(name)!; return { size, sum, name: new TextDecoder().decode(data.slice(head + 30, head + 30 + v.getUint16(head + 26, true))) }; };
+  return { names: [...at.keys()], count, about, bytes, text, xml: async (name: string) => new DOMParser().parseFromString(await text(name), "application/xml") };
 }
 type Zip = Awaited<ReturnType<typeof unzip>>;
 const kids = (n: Element | Document, name: string) => [...n.getElementsByTagName("*")].filter((x) => x.localName === name);
@@ -108,7 +113,7 @@ export async function bring(p: BaseDesk, f: TFile, project: TFile | null): Promi
   };
   const got = f.extension === "epub" ? await epub(z, pic) : f.extension === "docx" ? await docx(z, pic) : f.extension === "xlsx" ? await xlsx(z) : await pptx(z);
   const n = await p.store.note(got.title || f.basename, project, got.body.replace(/BDPIC([\s\S]*?)CIPDB/g, (_, x: string) => "\n\n" + x.replace(/\\([[\]_*])/g, "$1") + "\n\n") + `\n\nOriginal: ${p.store.link(f)}\n`);
-  if (f.extension === "epub") await p.app.fileManager.processFrontMatter(n, (fm) => { fm.reading = true; });
+  if (f.extension === "epub") await p.store.props(n, (fm) => { fm.reading = true; });
   return n;
 }
 
@@ -131,12 +136,14 @@ function check(text: string): Plan {
 const PLAN_PROMPT = `Turn my notes into one new project. Return only JSON, like this:
 {"schema":"base.project-plan.v1","project":{"title":"","notes":"","deadline":"YYYY-MM-DD","subprojects":[{"title":"","tasks":[]}],"tasks":[{"title":"","notes":"","due":"YYYY-MM-DD","steps":[{"title":""}]}]}}
 Leave out what I did not say. Use dates only when I gave them. Keep what is unsure in the notes.`;
-export class PlanSheet extends Modal {
-  constructor(private p: BaseDesk, private done: (f: TFile) => void) { super(p.app); }
+export class PlanSheet extends Keeping<string> {
+  private box!: HTMLTextAreaElement;
+  constructor(private p: BaseDesk, private done: (f: TFile) => void) { super(p.app, {}, "plan"); }
+  protected written() { return this.box.value.trim() ? this.box.value : null; }
   onOpen() {
     this.modalEl.addClass("bd-modal"); this.titleEl.setText("Project from a plan");
-    const el = this.contentEl, box = el.createEl("textarea", { cls: "bd-plan-in", attr: { rows: "6", placeholder: "Paste the plan (JSON), or choose a file", "aria-label": "Plan" } }), row = el.createDiv({ cls: "bd-chips" }), say = el.createDiv({ cls: "bd-plan-see" });
-    const file = row.createEl("button", { cls: "bd-button", text: "Choose a file" }), ask = row.createEl("button", { cls: "bd-button", text: "Copy the prompt for an AI" }), foot = el.createDiv({ cls: "bd-modal-foot" }), ok = foot.createEl("button", { cls: "bd-solid", text: "Make the project" });
+    const el = this.contentEl, had = this.before(), box = this.box = el.createEl("textarea", { cls: "bd-plan-in", attr: { rows: "6", placeholder: "Paste the plan (JSON), or choose a file", "aria-label": "Plan" } }), row = el.createDiv({ cls: "bd-chips" }), say = el.createDiv({ cls: "bd-plan-see" });
+    const file = row.createEl("button", { cls: "bd-button", text: "Choose a file" }), ask = row.createEl("button", { cls: "bd-button", text: "Copy the prompt for an AI" }), foot = el.createDiv({ cls: "bd-modal-foot" }); foot.createEl("button", { cls: "bd-button", text: "Cancel" }).onclick = () => this.cancel(); const ok = foot.createEl("button", { cls: "bd-solid", text: "Make the project" }); box.value = had ?? "";
     let plan: Plan | null = null;
     const show = () => {
       say.empty(); plan = null; ok.disabled = true; if (!box.value.trim()) return;
@@ -147,18 +154,19 @@ export class PlanSheet extends Modal {
     box.oninput = show; show();
     file.onclick = () => { const i = createEl("input", { type: "file", attr: { accept: ".json,application/json,text/plain" } }); i.onchange = () => void i.files?.[0]?.text().then((t) => { box.value = t; show(); }); i.click(); };
     ask.onclick = () => void navigator.clipboard.writeText(PLAN_PROMPT).then(() => new Notice("Copied."));
-    ok.onclick = () => { if (!plan) return; ok.disabled = true; void this.make(plan).then((f) => { this.close(); this.done(f); }).catch((e) => { ok.disabled = false; new Notice("Stopped part way: " + (e as Error).message, 9000); }); };
+    ok.onclick = () => { const x = plan; if (x) void this.keep(async (steps) => { try { const f = await this.make(x, steps); return () => this.done(f); } catch (e) { throw new Error(`Stopped part way: ${(e as Error).message.replace(/\.$/, "")}. Tap Make the project again for the rest`); } }); };
   }
-  private async make(x: Plan, above: TFile | null = null): Promise<TFile> {
-    const s = this.p.store, f = await s.project(x.title, above);
-    if (x.deadline) await this.app.fileManager.processFrontMatter(f, (fm) => { fm.due = x.deadline; });
-    if (x.notes?.trim()) await this.app.vault.process(f, (t) => t.replace(/(\n---\n)/, (m) => m + "\n" + x.notes!.trim() + "\n"));
-    const task = async (t: Step, parent?: TFile) => {
+  /** Again after it stopped: what is made already is not made twice. A thing is known by its place in the plan and its title. */
+  private async make(x: Plan, steps: Steps, above: TFile | null = null, key = "project"): Promise<TFile> {
+    const s = this.p.store, seen = new Map<string, number>(), at = (up: string, t: string) => { const k = `${up}\n${t}`, n = seen.get(k) ?? 0; seen.set(k, n + 1); return `${k} ${n}`; }, f = await steps.once(key, x.title, () => s.project(x.title, above), (f) => s.rename(f, x.title));
+    if (x.deadline) await s.props(f, (fm) => { fm.due = x.deadline; });
+    if (x.notes?.trim()) await steps.once(key + " notes", x.notes, () => s.change(f, (t) => t.replace(/(\n---\n)/, (m) => m + "\n" + x.notes!.trim() + "\n")));
+    const task = async (t: Step, up: string, parent?: TFile) => { const k = at(up, t.title);
       const plain = (t.steps ?? []).filter((q) => !q.due && !q.notes && !q.steps?.length), list = plain.length === (t.steps?.length ?? 0) ? plain : [];
-      const n = await s.task(t.title, t.due ?? null, f, { parent, body: [t.notes?.trim(), list.length ? "## Checklist\n\n" + list.map((q) => "- [ ] " + q.title).join("\n") : ""].filter(Boolean).join("\n\n") + "\n" });
-      if (!list.length) for (const q of t.steps ?? []) await task(q, n);
+      const n = await steps.once(k, t.title, () => s.task(t.title, t.due ?? null, f, { parent, body: [t.notes?.trim(), list.length ? "## Checklist\n\n" + list.map((q) => "- [ ] " + q.title).join("\n") : ""].filter(Boolean).join("\n\n") + "\n" }));
+      if (!list.length) for (const q of t.steps ?? []) await task(q, k, n);
     };
-    for (const t of x.tasks ?? []) await task(t); for (const q of x.subprojects ?? []) await this.make(q, f); return f;
+    for (const t of x.tasks ?? []) await task(t, key + " task"); for (const q of x.subprojects ?? []) await this.make(q, steps, f, at(key + " project", q.title)); return f;
   }
 }
 
@@ -219,50 +227,99 @@ export async function keyOf(code: string, salt: Uint8Array) {
   const raw = await crypto.subtle.importKey("raw", enc.encode(code.toUpperCase().replace(/[^A-Z0-9]/g, "")), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations: 310000 }, raw, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
-export async function pack(p: BaseDesk, code: string) {
-  const files = p.app.vault.getFiles(), size = files.reduce((n, f) => n + f.stat.size, 0);
+/** With `out`, a file that cannot be read is named there and left out. Without it, nothing is made then. */
+export async function pack(p: BaseDesk, code: string, out?: string[]) {
+  const own = backups(p) + "/"; let files = p.app.vault.getFiles().filter((f) => !f.path.startsWith(own)), size = files.reduce((n, f) => n + f.stat.size, 0);
   if (size > 700e6) throw new Error("Your vault is over 700 MB. That is too big for one backup file on a tablet. Copy the vault folder on a computer instead.");
-  const parts: ArrayBuffer[] = []; for (const f of files) parts.push(await p.app.vault.readBinary(f));
+  const parts: ArrayBuffer[] = []; const got: TFile[] = [];
+  for (const f of files) try { parts.push(await p.app.vault.readBinary(f)); got.push(f); } catch (e) { if (!out) throw e; console.error("Base Desk: daily backup", f.path, e); if (p.app.vault.getFileByPath(f.path)) out.push(f.path); }
+  if (files.length && !got.length) throw new Error("none of the files could be read"); files = got;
   const head = enc.encode(JSON.stringify(files.map((f, i) => [f.path, parts[i].byteLength]))), n = new Uint8Array(4); new DataView(n.buffer).setUint32(0, head.length);
   const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
   const body = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await keyOf(code, salt), await new Blob([n, head, ...parts]).arrayBuffer());
   return { blob: new Blob([enc.encode(MAGIC), salt, iv, body], { type: "application/octet-stream" }), count: files.length };
 }
 export async function unpack(data: ArrayBuffer, code: string): Promise<[string, ArrayBuffer][]> {
+  if (new TextDecoder().decode(data.slice(0, 2)) === "PK") throw new Error("This is a zip. A handwriting zip needs no code.");
   const m = MAGIC.length; if (new TextDecoder().decode(data.slice(0, m)) !== MAGIC) throw new Error("This is not a Base Desk backup.");
   let body: ArrayBuffer; try { body = await crypto.subtle.decrypt({ name: "AES-GCM", iv: data.slice(m + 16, m + 28) }, await keyOf(code, new Uint8Array(data.slice(m, m + 16))), data.slice(m + 28)); } catch { throw new Error("The code does not fit this backup, or the file is damaged."); }
   const n = new DataView(body).getUint32(0), list = JSON.parse(new TextDecoder().decode(body.slice(4, 4 + n))) as [string, number][]; let at = 4 + n;
   return list.map(([path, len]) => { const x = body.slice(at, at + len); at += len; return [path, x]; });
 }
-/** Missing files go back to their place. A file that is different here is never replaced; the backup's copy goes in a folder of its own. */
+/** Every zip begins with PK. */
+const isZip = async (f: Blob) => (await f.slice(0, 2).text()) === "PK";
+export const alike = (a: ArrayBuffer, b: ArrayBuffer) => { const x = new Uint8Array(a), y = new Uint8Array(b); return x.length === y.length && x.every((v, i) => v === y[i]); };
+/** Writes a new file whole or not at all. What is left of a failed write goes, but only where it is the beginning of what was written here: another device may have put its own file there meanwhile. */
+export async function whole(p: BaseDesk, path: string, data: ArrayBuffer) {
+  const v = p.app.vault, dir = path.split("/").slice(0, -1).join("/"); let wrong: unknown = new Error("the file was not written whole");
+  try { if (dir) await p.store.folder(dir); await v.createBinary(path, data); } catch (e) { wrong = e; }
+  if (!(await v.adapter.exists(path))) throw wrong; const is = await v.adapter.readBinary(path); if (alike(is, data)) return;
+  if (!/already exists/i.test((wrong as Error).message) && is.byteLength < data.byteLength && alike(is, data.slice(0, is.byteLength))) { const f = v.getFileByPath(path); if (f) await v.delete(f); else await v.adapter.remove(path); }
+  throw wrong;
+}
+/** Missing files go back to their place. A file that is different here is never replaced; the backup's copy goes in a folder of its own. One that cannot be written is named in `failed` and does not stop the others. */
 export async function putBack(p: BaseDesk, files: [string, ArrayBuffer][]) {
-  const v = p.app.vault, apart = `Restored ${moment().format("YYYY-MM-DD HHmm")}`; let back = 0, other = 0, same = 0;
+  const v = p.app.vault, name = `Restored ${moment().format("YYYY-MM-DD HHmm")}`, failed: string[] = []; let apart = name, back = 0, other = 0, same = 0;
+  for (let i = 2; await v.adapter.exists(apart); i++) apart = `${name} ${i}`;
   for (const [raw, data] of files) {
     const path = normalizePath(raw); if (path.split("/").some((s) => s === ".." || s.startsWith("."))) continue;
-    const now = v.getFileByPath(path); let to = path;
-    if (now || (await v.adapter.exists(path))) { const a = new Uint8Array(await v.adapter.readBinary(path)), b = new Uint8Array(data); if (a.length === b.length && a.every((x, i) => x === b[i])) { same++; continue; } to = `${apart}/${path}`; other++; } else back++;
-    const dir = to.split("/").slice(0, -1).join("/"); if (dir) await p.store.folder(dir); await v.createBinary(to, data);
+    try {
+      const here = await v.adapter.exists(path); if (here && alike(await v.adapter.readBinary(path), data)) { same++; continue; }
+      await whole(p, here ? `${apart}/${path}` : path, data); if (here) other++; else back++;
+    } catch (e) { console.error("Base Desk: bringing back", path, e); failed.push(path); }
   }
-  return { back, other, same, apart };
+  return { back, other, same, apart, failed };
 }
-const DAILY = "base-desk-backup-code", DIR = ".base-desk-backups";
-/** The daily backup of this computer. With `go` it is made when the last one is a day old. */
+const DAILY = "base-desk-backup-code", DIR = ".base-desk-backups", WHOLE = "base-desk-daily-whole", HAS = "base-desk-daily-has", KEEP = 3;
+/** One after the other: a second start waits for the first. */
+export const making = new WeakMap<BaseDesk, Promise<unknown>>();
+/** The daily backup of this computer. With `go` it is made when there is none of today. */
 export function daily(p: BaseDesk, go = false): boolean {
   let code = ""; try { code = p.app.secretStorage.getSecret(DAILY) ?? ""; } catch { /* no keychain here */ } if (!code) return false;
-  if (go && Platform.isDesktopApp) void (async () => {
-    const a = p.app.vault.adapter; if (!(await a.exists(DIR))) await a.mkdir(DIR);
-    const had = (await a.list(DIR)).files.filter((f) => f.endsWith(".basebackup")).sort(), day = moment().format("YYYY-MM-DD"); if (had.some((f) => f.includes(day))) return;
-    const { blob } = await pack(p, code); await a.writeBinary(`${DIR}/Base ${day}.basebackup`, await blob.arrayBuffer());
-    for (const f of had.slice(0, Math.max(0, had.length - 2))) await a.remove(f);
-  })().catch((e) => new Notice("The daily backup was not made: " + (e as Error).message, 9000));
+  if (go && Platform.isDesktopApp) making.set(p, (making.get(p) ?? Promise.resolve()).then(() => today(p, code)).catch((e) => new Notice(`The daily backup was not made: ${(e as Error).message}. The earlier ones are kept.`, 9000)));
   return true;
+}
+/** Written under another name first and read back. Only then it gets its own name, and only then older ones go: those with three whole ones after them, or six while something could not be read. The last one that has what is missing now stays longer. One with a day to come was made while the clock was wrong. It does not count and does not go. */
+async function today(p: BaseDesk, code: string) {
+  const a = p.app.vault.adapter, day = moment().format("YYYY-MM-DD"), bare = (f: string) => f.slice(0, -".basebackup".length); if (!(await a.exists(DIR))) await a.mkdir(DIR);
+  const here = (await a.list(DIR)).files, had = here.filter((f) => f.endsWith(".basebackup")).sort((x, y) => (bare(x) < bare(y) ? 1 : -1)), past = had.filter((f) => (/Base (\d{4}-\d\d-\d\d)/.exec(f)?.[1] ?? "") <= day); for (const f of here) if (f.endsWith(".part")) await a.remove(f).catch(() => {}); // Obsidian was closed in the middle
+  // Which ones are whole is known since they were made. Any other, from an earlier version or with an earlier code, is opened once; the size below zero means that it did not open.
+  const known = (p.app.loadLocalStorage(WHOLE) as Record<string, number> | null) ?? {}, note = (f: string, n: number) => { known[f] = n; p.app.saveLocalStorage(WHOLE, known); };
+  const opens = async (f: string) => { const n = (await a.stat(f))?.size ?? 0; if (Math.abs(known[f] ?? NaN) !== n) note(f, await a.readBinary(f).then((d) => unpack(d, code)).then(() => n, () => -n)); return known[f] > 0; };
+  for (const f of had) if (f.includes(day) && (await opens(f))) return;
+  const out: string[] = [], { blob } = await pack(p, code, out), data = await blob.arrayBuffer(), first = `${DIR}/Base ${day}`, to = (await a.exists(first + ".basebackup")) ? `${first} ${moment().format("HHmmss")}.basebackup` : first + ".basebackup", part = to + ".part";
+  // Which backup has a file that could not be read (1), and which not (0). Written down before the backup has its name, so that it never passes for a full one.
+  const has = Object.fromEntries(Object.entries((p.app.loadLocalStorage(HAS) as Record<string, Record<string, 0 | 1>> | null) ?? {}).filter(([f]) => had.includes(f))), save = () => p.app.saveLocalStorage(HAS, Object.keys(has).length ? has : null); if (out.length) has[to] = Object.fromEntries(out.map((x) => [x, 0])); save();
+  try { await a.writeBinary(part, data); if (!alike(await a.readBinary(part), data)) throw new Error("the file was not written whole"); await a.rename(part, to); } catch (e) { await a.remove(part).catch(() => {}); throw e; }
+  for (const f of Object.keys(known)) if (!had.includes(f)) delete known[f]; note(to, data.byteLength);
+  let n = 1, miss = out; const most = out.length ? 2 * KEEP : KEEP, drop = (f: string) => a.remove(f).catch((e) => console.error("Base Desk: daily backup", f, e)); // it goes tomorrow
+  /** What is still missing with this one too. It is opened for that once, and only when one may go. */
+  const without = async (f: string) => { const k = (has[f] ??= {}), ask = miss.filter((x) => !(x in k)); if (ask.length) { const in_ = new Set((await unpack(await a.readBinary(f), code)).map((x) => x[0])); for (const x of ask) k[x] = in_.has(x) ? 1 : 0; save(); } return miss.filter((x) => !k[x]); };
+  for (const f of past) {
+    if (n >= most && !miss.length) { await drop(f); continue; } if (!(await opens(f))) { if (n >= most) await drop(f); continue; }
+    let left: string[]; try { left = past.length < most ? miss : await without(f); } catch (e) { console.error("Base Desk: daily backup", f, e); n++; continue; } // not known: it stays
+    if (n < most || left.length < miss.length) { n++; miss = left; } else await drop(f);
+  }
+  if (out.length) new Notice(`The daily backup is made, but without what could not be read: ${few(out)}. If an older backup has it, that one is kept.`, 12000);
 }
 export class BackupSheet extends Modal {
   constructor(private p: BaseDesk) { super(p.app); }
+  private said(n: Awaited<ReturnType<typeof putBack>> & { damaged?: string[] }) {
+    this.close(); const bad = n.damaged ?? [], wrong = (bad.length ? ` Damaged in this backup, so not brought back: ${few(bad)}.` : "") + (n.failed.length ? ` Could not be brought back: ${few(n.failed)}. Is there room on this device? Then try again.` : "");
+    new Notice(`${n.back} ${n.back === 1 ? "file is" : "files are"} back, ${n.same} were already here${n.other ? `, ${n.other} older versions are in "${n.apart}"` : ""}.${wrong}`, wrong ? 0 : 12000);
+  }
+  private weekly(el: HTMLElement) {
+    const p = this.p, l = el.createEl("label", { cls: "bd-chips" }), t = l.createEl("input", { type: "checkbox" }); t.checked = p.settings.weekly; l.createSpan({ text: "Back up all handwriting once a week" }); t.onchange = () => { if (t.checked) again(p); void p.set({ weekly: t.checked }, false); };
+    el.createDiv({ cls: "bd-under", text: `One zip with a date, in ${backups(p)}. The last four are kept, and an older one as long as it is the only one with something in it. They are not locked, and they hold no PDFs, pictures or recordings.` });
+    if (stopped(p)) el.createDiv({ cls: "bd-under", text: "Stopped on this device, because it was cut off twice. It is tried again after four weeks. To try sooner, turn it off and on." });
+    for (const { f, day } of made(p)) { const r = el.createDiv({ cls: "bd-row bd-tidy" }); r.createDiv({ cls: "bd-row-main" }).createDiv({ cls: "bd-row-title", text: moment(day).format("D MMM YYYY") }); const b = r.createEl("button", { cls: "bd-button", text: "Bring back", attr: { "aria-label": `Bring back the handwriting of ${moment(day).format("D MMM YYYY")}` } }); b.onclick = () => { b.disabled = true; void p.app.vault.readBinary(f).then((d) => bringBack(p, d)).then((n) => this.said(n)).catch((e) => { b.disabled = false; new Notice((e as Error).message, 9000); }); }; }
+    if (made(p).length) el.createDiv({ cls: "bd-under", text: "Nothing you have now is replaced: where a file differs, the old one goes in a folder named Restored." });
+    el.createEl("button", { cls: "bd-button", text: "Check my notes" }).onclick = () => { this.close(); new CheckSheet(p).open(); }; el.createDiv({ cls: "bd-under", text: "Reads all your handwriting and lists what is damaged, while a good backup still exists. It changes nothing by itself." });
+  }
   onOpen() {
-    this.modalEl.addClass("bd-modal"); this.titleEl.setText("Encrypted backup"); const el = this.contentEl;
+    this.modalEl.addClass("bd-modal"); this.titleEl.setText("Backup"); const el = this.contentEl; this.weekly(el);
     const code = [...crypto.getRandomValues(new Uint8Array(24))].map((x, i) => (i && i % 4 === 0 ? "-" : "") + LETTERS[x % 32]).join("");
-    el.createEl("h3", { text: "New backup" }); el.createDiv({ cls: "bd-under", text: "Everything in this vault in one locked file. Without this code nobody can open it, not even you, so write it down first." });
+    el.createEl("h3", { text: "Everything, encrypted" }); el.createDiv({ cls: "bd-under", text: "Everything in this vault in one locked file. Without this code nobody can open it, not even you, so write it down first." });
     const row = el.createDiv({ cls: "bd-chips" }); row.createEl("code", { cls: "bd-code", text: code }); row.createEl("button", { cls: "bd-link", text: "Copy" }).onclick = () => void navigator.clipboard.writeText(code).then(() => new Notice("Copied."));
     const l = el.createEl("label", { cls: "bd-chips" }), tick = l.createEl("input", { type: "checkbox" }); l.createSpan({ text: "I saved this code" });
     const go = el.createEl("button", { cls: "bd-solid", text: "Make the backup" }); go.disabled = true; tick.onchange = () => (go.disabled = !tick.checked);
@@ -272,13 +329,16 @@ export class BackupSheet extends Modal {
     }).catch((e) => { go.setText("Make the backup"); go.disabled = false; new Notice((e as Error).message, 9000); }); };
     if (Platform.isDesktopApp) {
       const d = el.createEl("label", { cls: "bd-chips" }), t = d.createEl("input", { type: "checkbox" }), had = daily(this.p); t.checked = !!had; d.createSpan({ text: had ? "Backed up every day on this computer" : "Also back up every day on this computer, with this code" });
-      el.createDiv({ cls: "bd-under", text: "The last three are kept in the hidden folder .base-desk-backups in your vault. Copy one to another disk now and then." });
-      t.onchange = () => { if (t.checked && !tick.checked) { t.checked = false; new Notice("Save the code first."); return; } this.app.secretStorage.setSecret(DAILY, t.checked ? code : ""); if (t.checked) void daily(this.p, true); };
+      el.createDiv({ cls: "bd-under", text: "The last three are kept in the hidden folder .base-desk-backups in your vault, and more while a file cannot be read. Copy one to another disk now and then." });
+      t.onchange = () => { if (t.checked && !tick.checked) { t.checked = false; new Notice("Save the code first."); return; } this.app.secretStorage.setSecret(DAILY, t.checked ? code : ""); this.app.saveLocalStorage(WHOLE, null); if (t.checked) void daily(this.p, true); };
     }
-    el.createEl("h3", { text: "Bring one back" }); el.createDiv({ cls: "bd-under", text: "Missing files go back to their place. Nothing you have now is replaced: where a file differs, the old one goes in a folder named Restored." });
+    el.createEl("h3", { text: "Bring back from a file" }); el.createDiv({ cls: "bd-under", text: "A handwriting zip, for example from a lost device, or an encrypted backup with its code. Missing files go back to their place. Nothing you have now is replaced: where a file differs, the old one goes in a folder named Restored." });
     const r = el.createDiv({ cls: "bd-form" }), pick = r.createEl("button", { cls: "bd-button", text: "Choose the backup" }), inp = r.createEl("input", { type: "text", attr: { placeholder: "The code", "aria-label": "Code", autocapitalize: "characters", autocomplete: "off" } }), ok = r.createEl("button", { cls: "bd-solid", text: "Bring back" }); let file: File | null = null;
-    pick.onclick = () => { const i = createEl("input", { type: "file" }); i.onchange = () => { file = i.files?.[0] ?? null; if (file) pick.setText(file.name); }; i.click(); };
-    ok.onclick = () => { if (!file || !inp.value.trim()) { new Notice("Choose the backup and type its code."); return; } ok.disabled = true; void file.arrayBuffer().then((d) => unpack(d, inp.value)).then((f) => putBack(this.p, f)).then((n) => { this.close(); new Notice(`${n.back} ${n.back === 1 ? "file is" : "files are"} back, ${n.same} were already here${n.other ? `, ${n.other} older versions are in "${n.apart}"` : ""}.`, 12000); }).catch((e) => { ok.disabled = false; new Notice((e as Error).message, 9000); }); };
+    pick.onclick = () => { const i = createEl("input", { type: "file" }); i.onchange = () => { const f = i.files?.[0]; if (!f) return; file = f; pick.setText(f.name); void isZip(f).then((z) => { if (file === f) inp.toggle(!z); }, () => inp.show()); }; i.click(); };
+    ok.onclick = () => {
+      const f = file; if (!f) { new Notice("Choose the backup first."); return; } ok.disabled = true;
+      void (async () => { if (await isZip(f)) return bringBack(this.p, await f.arrayBuffer()); if (!inp.value.trim()) throw new Error("Type the code of this backup."); return putBack(this.p, await unpack(await f.arrayBuffer(), inp.value)); })().then((n) => this.said(n)).catch((e) => { ok.disabled = false; new Notice((e as Error).message, 9000); });
+    };
   }
   onClose() { this.contentEl.empty(); }
 }

@@ -1,6 +1,7 @@
-import { MarkdownRenderer, Notice, Component, setIcon } from "obsidian";
+import { Notice, Component, setIcon } from "obsidian";
 import type BaseDesk from "./main";
 import { Win } from "./window";
+import { drawInert, linked } from "./paste";
 
 /** A small question about the words you selected. Nothing is sent until Send is pressed. */
 export class Asker {
@@ -30,10 +31,10 @@ export class Asker {
         if (me !== this.turn) return;
         head.empty(); out.empty(); foot.empty();
         head.createSpan({ text: "Written by AI:" }); const again = head.createEl("button", { attr: { "aria-label": "Regenerate" } }); setIcon(again.createSpan(), "rotate-ccw"); again.createSpan({ text: "Regenerate" }); again.onclick = () => void run();
-        await MarkdownRenderer.render(p.app, answer, out, "", part);
+        await drawInert(p.app, answer, out, "", part);
         const act = (icon: string, name: string, w: () => void) => { const b = foot.createEl("button", { cls: "bd-button" }); setIcon(b.createSpan(), icon); b.createSpan({ text: name }); b.onclick = w; };
         act("message-square", "Go on in chat", () => void p.openChat().then((c) => { c.attach({ name: ask.slice(0, 40), text: [long ? text : "", "Question: " + ask, answer].filter(Boolean).join("\n\n") }); win.close(); }));
-        act("file-plus", "Add to a note", () => p.addToNote(answer));
+        act("file-plus", "Add to a note", () => p.addToNote(linked(answer)));
         act("copy", "Copy", () => void navigator.clipboard.writeText(answer).then(() => new Notice("Copied.")));
       } catch (e) { if (me === this.turn) say((e as Error).message); }
       finally { send.disabled = false; }

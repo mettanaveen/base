@@ -43,26 +43,33 @@ export function nextDay(r: Rule, from: string, not: Set<string>): string | null 
 /** A rule with an end is over when every one of its days is finished or left out. */
 export function isOver(r: Rule, not: Set<string>) { if (!r.count && !r.until) return false; for (const x of walk(r)) if (!not.has(str(x))) return false; return true; }
 
-export interface Repeating { rule: string; after: boolean; scheduled?: string; due?: string; created?: string; done: string[]; skipped: string[] }
+/** For a repeat counted from the day it is done: where it stood before a day was finished, so that it can be taken back. */
+export interface Planned { day: string; rule: string; scheduled?: string; due?: string }
+export interface Repeating { rule: string; after: boolean; scheduled?: string; due?: string; created?: string; done: string[]; skipped: string[]; planned?: Planned[] }
 /** What changes when the day at hand is finished or left out. */
-export interface Step { day: string; rule: string; done: string[]; skipped: string[]; scheduled?: string; due?: string; over: boolean }
+export interface Step { day: string; rule: string; done: string[]; skipped: string[]; scheduled?: string; due?: string; planned?: Planned[]; over: boolean }
 const now = (t: Repeating) => (t.scheduled || t.due || "").slice(0, 10), onto = (old: string | undefined, day: string) => day + (old ?? "").slice(10);
 export function step(t: Repeating, today: string, how: "done" | "skipped"): Step | null {
   const r = readRule(t.rule, now(t) || t.created?.slice(0, 10) || today); if (!r) return null; const seen = new Set([...t.done, ...t.skipped]); let day: string, rule = t.rule, next: string | null;
   if (t.after) { // counted from the day it was really done
-    day = today; if (how === "done") { rule = startAt(t.rule, day); r.start = day; } next = nextDay(r, plusDays(day, 1), how === "done" ? new Set() : new Set([...seen, day]));
+    day = how === "skipped" && now(t) > today ? now(t) : today; if (how === "done") { rule = startAt(t.rule, day); r.start = day; }
+    // Its count is what is left: each day finished or left out lowers it.
+    next = nextDay({ ...r, count: 0 }, plusDays(day, 1), how === "done" ? new Set() : new Set([...seen, day])); if (r.count === 1) next = null; else if (r.count && next) rule = startAt(rule, next).replace(/COUNT=\d+/, "COUNT=" + (r.count - 1));
   } else {
     // A day that was moved by hand still belongs to the day of the rule it came from.
     const at = now(t) || today, span = { DAILY: 1, WEEKLY: 7, MONTHLY: 31, YEARLY: 366 }[r.freq] * r.every * 2 + 30, near = daysOf(r, plusDays(at, -span), at); day = near.at(-1) === at ? at : near.reverse().find((x) => !seen.has(x)) ?? nextDay(r, at, seen) ?? at;
     seen.add(day); if (!/DTSTART/.test(rule)) rule = startAt(rule, r.start); next = nextDay(r, day > today ? day : today, seen);
   }
-  const add = (l: string[], d: string) => (l.includes(d) ? l : [...l, d]), off = (l: string[]) => l.filter((d) => d !== day), done = how === "done" ? add(t.done, day) : off(t.done), skipped = how === "skipped" ? add(t.skipped, day) : off(t.skipped), s: Step = { day, rule, done, skipped, over: !next || isOver(r, new Set([...done, ...skipped])) };
-  if (next) { if (t.scheduled || !t.due) { s.scheduled = onto(t.scheduled, next); if (t.scheduled && t.due) s.due = onto(t.due, plusDays(next, gap(t.scheduled.slice(0, 10), t.due.slice(0, 10)))); } else s.due = onto(t.due, next); }
+  const add = (l: string[], d: string) => (l.includes(d) ? l : [...l, d]), off = (l: string[]) => l.filter((d) => d !== day), done = how === "done" ? add(t.done, day) : off(t.done), skipped = how === "skipped" ? add(t.skipped, day) : off(t.skipped), s: Step = { day, rule, done, skipped, planned: t.after ? [...(t.planned ?? []).slice(-19), { day, rule: t.rule, ...(t.scheduled ? { scheduled: t.scheduled } : {}), ...(t.due ? { due: t.due } : {}) }] : t.planned, over: !next || (!t.after && isOver(r, new Set([...done, ...skipped]))) };
+  if (next) { if (t.scheduled || !t.due) { s.scheduled = onto(t.scheduled, next); if (t.scheduled && t.due) { const ahead = gap(t.scheduled.slice(0, 10), t.due.slice(0, 10)); s.due = onto(t.due, plusDays(next, t.after ? Math.max(0, ahead) : ahead)); } } else s.due = onto(t.due, next); }
   return s;
 }
 /** The last finished day is taken back, and the task stands on it again. */
 export function back(t: Repeating): Step | null {
-  const day = [...t.done, ...t.skipped].sort().at(-1); if (!day) return null; const s: Step = { day, rule: t.rule, done: t.done.filter((d) => d !== day), skipped: t.skipped.filter((d) => d !== day), over: false };
+  // Counted from the day it is done, the last one taken is the last noted, not the latest day: a later day may have been left out before.
+  const noted = t.after ? t.planned?.at(-1)?.day : undefined, day = noted && [...t.done, ...t.skipped].includes(noted) ? noted : [...t.done, ...t.skipped].sort().at(-1); if (!day) return null; const s: Step = { day, rule: t.rule, done: t.done.filter((d) => d !== day), skipped: t.skipped.filter((d) => d !== day), planned: t.planned?.filter((p) => p.day !== day), over: false };
+  const was = t.planned?.find((p) => p.day === day), bare = (x: string) => x.replace(/DTSTART:\d+;|;COUNT=\d+/g, "");
+  if (was) { if (bare(was.rule) === bare(t.rule)) s.rule = was.rule; s.scheduled = was.scheduled; s.due = was.due; return s; }
   if (t.scheduled || !t.due) { s.scheduled = onto(t.scheduled, day); if (t.scheduled && t.due) s.due = onto(t.due, plusDays(day, gap(t.scheduled.slice(0, 10), t.due.slice(0, 10)))); } else s.due = onto(t.due, day); return s;
 }
 

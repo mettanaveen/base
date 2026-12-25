@@ -3,7 +3,14 @@ import { readFileSync as read, writeFileSync as write } from "node:fs";
 const ids = ["finenotes", "obsidian-excalidraw-plugin", "tasknotes", "obsidian-git", "gsync"];
 const out = await esbuild.build({ entryPoints: ["src/main.ts"], bundle: true, external: ["obsidian"], format: "cjs", target: "es2020", write: false });
 // The engines are packed as they were released, unparsed, and only run when started.
-const engines = ids.map((id) => `${JSON.stringify(id)}:{manifest:${JSON.stringify(JSON.parse(read(`engines/${id}/manifest.json`, "utf8")))},run:function(module,exports,require){${read(`engines/${id}/main.js`, "utf8")}\n}}`);
+// One change to FineNotes, made here so its file stays as released: on iPad and iPhone its Paste asks the clipboard for words only, as Base's keys do.
+const change = (id, code) => {
+  if (id !== "finenotes") return code;
+  const from = 'typeof n.read=="function"?n.read().then(', parts = code.split(from);
+  if (parts.length !== 2) throw new Error("FineNotes' Paste has moved: look at build.mjs again.");
+  return parts.join('typeof n.read=="function"&&!globalThis.bdPlainPaste?n.read().then(');
+};
+const engines = ids.map((id) => `${JSON.stringify(id)}:{manifest:${JSON.stringify(JSON.parse(read(`engines/${id}/manifest.json`, "utf8")))},run:function(module,exports,require){${change(id, read(`engines/${id}/main.js`, "utf8"))}\n}}`);
 write("main.js", `/* Base Desk. Licence: AGPL-3.0-only. Contains FineNotes (GPL-3.0-or-later, github.com/Joost-8/FineNotes)
 the Excalidraw plugin (AGPL-3.0, github.com/zsviczian/obsidian-excalidraw-plugin), and TaskNotes
 (github.com/callumalpass/tasknotes), Git (github.com/Vinzent03/obsidian-git) and GSync (github.com/dg0988/ObsidianGSync), all three MIT. See README.md. */

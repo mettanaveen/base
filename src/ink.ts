@@ -1,4 +1,7 @@
-import { App, Modal, setIcon, Platform } from "obsidian";
+import { App, Notice, TFile, Vault, moment, setIcon, Platform } from "obsidian";
+import { type About, Keeping, type Save, type Steps } from "./held";
+import { Draft } from "./draft";
+import { change } from "./data";
 
 type Pt = [number, number, number]; // x, y, pressure
 interface Stroke { t: "pen" | "pencil"; w: number; p: Pt[] }
@@ -6,6 +9,36 @@ const near = (p: Pt, a: Pt, b: Pt) => {
   const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l)) : 0;
   return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
 };
+/** One by one: a full sheet has more points than Math.min takes at once. */
+const edges = (l: Iterable<Stroke>) => { const e = { x: Infinity, y: Infinity, r: -Infinity, b: -Infinity }; for (const s of l) for (const [x, y] of s.p) { e.x = Math.min(e.x, x); e.y = Math.min(e.y, y); e.r = Math.max(e.r, x); e.b = Math.max(e.b, y); } return e; };
+/** The lines in a drawing. Of a file that was cut off: those that are whole. */
+const linesOf = (svg: string): Stroke[] => {
+  const t = svg.split("<metadata>")[1]?.split("</metadata>")[0]; if (!t) return []; try { return JSON.parse(t); } catch { /* cut off, or from before it could be reopened */ }
+  try { return JSON.parse(t.slice(0, t.lastIndexOf("]]}") + 3) + "]"); } catch { return []; }
+};
+/** A sheet with nothing on it. */
+export const NONE = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
+export const inked = (svg: string) => svg.includes("<path") || linesOf(svg).length > 0;
+
+function mean(s: Stroke) { return (s.p.reduce((a, p) => a + p[2], 0) / s.p.length) * s.w; }
+function path({ p }: Stroke, x: number, y: number) {
+  const f = (n: number) => String(+n.toFixed(1)), n = p.length;
+  let d = `M${f(p[0][0] - x)} ${f(p[0][1] - y)}`;
+  for (let i = 1; i < n - 1; i++) d += `Q${f(p[i][0] - x)} ${f(p[i][1] - y)} ${f((p[i][0] + p[i + 1][0]) / 2 - x)} ${f((p[i][1] + p[i + 1][1]) / 2 - y)}`;
+  return d + `L${f(p[n - 1][0] - x + 0.1)} ${f(p[n - 1][1] - y)}`;
+}
+function draw(strokes: Stroke[]) {
+  const f = (n: number) => +n.toFixed(1), b = edges(strokes), x = b.x - 6, y = b.y - 6, w = f(b.r - x + 6), h = f(b.b - y + 6);
+  const lines = strokes.map((s) => `<path d="${path(s, x, y)}" stroke-width="${f(mean(s))}"${s.t === "pencil" ? ' stroke-opacity="0.5"' : ""}/>`).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" stroke="#111" stroke-linecap="round" stroke-linejoin="round"><metadata>${JSON.stringify(strokes)}</metadata>${lines}</svg>`;
+}
+/** A file that ends as it should, with lines that can all be read. */
+const complete = (svg: string) => { if (svg.trim() === NONE) return true; if (!svg.trimEnd().endsWith("</svg>")) return false; try { return Array.isArray(JSON.parse(svg.split("<metadata>")[1]?.split("</metadata>")[0] ?? "")); } catch { return false; } };
+/** One sheet with the lines of both versions, each once. Of a damaged one nothing is guessed: that is an error, and both stay as they are. */
+export function joinedSheets(a: string, b: string): string {
+  if (!complete(a) || !complete(b)) throw new Error("one of the two versions is damaged or has no lines that can be changed");
+  const key = (s: Stroke) => JSON.stringify(s), ours = linesOf(a), had = new Set(ours.map(key)), more = linesOf(b).filter((s) => !had.has(key(s))); return more.length ? draw([...ours, ...more]) : a;
+}
 
 type Tool = "pen" | "pencil" | "eraser" | "lasso";
 const inside = (p: Pt, loop: Pt[]) => { let on = false; for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) { const a = loop[i], b = loop[j]; if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) on = !on; } return on; };
@@ -32,7 +65,7 @@ export class InkSurface {
   static canReopen(svg: string) { return svg.includes("<metadata>"); }
 
   constructor(el: HTMLElement, private opt: InkOptions = {}) {
-    try { this.strokes = JSON.parse(opt.start?.match(/<metadata>([\s\S]*?)<\/metadata>/)?.[1] ?? "[]"); } catch { /* ink from before it could be reopened */ }
+    this.strokes = linesOf((this.was = opt.start ?? ""));
     const bar = (this.bar = el.createDiv({ cls: "bd-ink-tools", attr: { role: "toolbar", "aria-label": "Pen tools" } }));
     const btn = (icon: string, name: string, act: () => void) => {
       const b = bar.createEl("button", { cls: "bd-icon", attr: { "aria-label": name, type: "button" } }); setIcon(b, icon); b.onclick = act; return b;
@@ -63,17 +96,42 @@ export class InkSurface {
     if (opt.bare) bar.remove(); this.listen(); mark(); this.draw();
   }
   stop() { this.size.disconnect(); }
+  /** What this sheet last knew to be in its file. */
+  private was = "";
+  /** What goes in a file, also of an empty sheet. */
+  get sheet() { return this.blank ? NONE : this.svg(); }
+  /** The sheet was put in a new file. */
+  saved(svg: string) { this.was = svg; }
+  /** Lines that another device put in the file since then come in. Nothing goes: a line erased there only stays here. Undo does not take them away. */
+  private join(is: string) {
+    const key = (s: Stroke) => JSON.stringify(s), had = new Set([...linesOf(this.was), ...this.strokes].map(key)), more = linesOf(is).filter((s) => !had.has(key(s))); if (!more.length) return;
+    this.strokes = [...this.strokes, ...more]; this.past = this.past.map((l) => [...l, ...more]); this.future = this.future.map((l) => [...l, ...more]); this.draw();
+  }
+  /** Writes the sheet into its file, together with what another device wrote there. Gives back what the file holds now. */
+  async into(vault: Vault, f: TFile): Promise<string> {
+    const old = await vault.read(f); let now = "";
+    if (old.includes("<path") && !linesOf(old).length) { // a picture without lines that can be changed: writing over it would lose it
+      const at = `${f.path.slice(0, -4)} before ${moment().format("YYYY-MM-DD HHmmss")}.svg`; if (!vault.getAbstractFileByPath(at)) await vault.create(at, old); new Notice(`The picture that was here is kept as "${at}".`, 12000);
+    }
+    await change(vault, f, (is) => { if (is !== this.was) this.join(is); return (now = this.sheet); }); this.was = now; return now;
+  }
   /** For places with buttons of their own. */
   use(tool: "pen" | "eraser" | "lasso") { this.tool = tool; if (tool !== "lasso") this.drop(); this.canvas.toggleClass("is-erasing", tool === "eraser"); }
   /** How far down the ink goes, in points of the screen. */
-  get low() { let y = 0; for (const s of this.strokes) for (const p of s.p) y = Math.max(y, p[1]); return y * this.scale; }
+  get low() { return this.depth * this.scale; }
+  /** The same in ink units. */
+  get depth() { let y = 0; for (const s of this.strokes) for (const p of s.p) y = Math.max(y, p[1]); return y; }
   /** An empty sheet for the next one. */
   wipe() { this.strokes = []; this.past = []; this.future = []; this.drop(); this.draw(); }
   undo() { this.step(this.past, this.future); }
   redo() { this.step(this.future, this.past); }
+  /** The steps back and forth, for the next surface of the same sheet. */
+  get back() { return { sheet: this.sheet, past: this.past, future: this.future }; }
+  /** Only when the sheet is as it was: else a step would take away what came since. */
+  set back(s: { sheet: string; past: Stroke[][]; future: Stroke[][] }) { if (s.sheet !== this.sheet) return; this.past = s.past; this.future = s.future; this.draw(); }
   /** Nothing selected any more. */
   private drop() { const had = this.picked.size; this.picked.clear(); this.loop = []; this.forPicked.forEach((b) => b.toggle(false)); if (had) this.draw(); }
-  private box() { const a = [...this.picked].flatMap((s) => s.p), x = a.map((p) => p[0]), y = a.map((p) => p[1]); return { x: Math.min(...x) - 8, y: Math.min(...y) - 8, r: Math.max(...x) + 8, b: Math.max(...y) + 8 }; }
+  private box() { const b = edges(this.picked); return { x: b.x - 8, y: b.y - 8, r: b.r + 8, b: b.b + 8 }; }
   get lines() { return this.strokes; }
 
   private remember() { this.past.push([...this.strokes]); if (this.past.length > 100) this.past.shift(); this.future = []; }
@@ -158,7 +216,7 @@ export class InkSurface {
       if (s.t === "pen") { for (let i = 0; i < s.p.length; i++) this.dot(s, i); continue; }
       // One path, so the gray does not darken where pieces meet.
       const g = this.canvas.getContext("2d")!;
-      g.lineCap = g.lineJoin = "round"; g.strokeStyle = getComputedStyle(this.canvas).color; g.globalAlpha = 0.5; g.lineWidth = this.mean(s); g.stroke(new Path2D(this.path(s, 0, 0))); g.globalAlpha = 1;
+      g.lineCap = g.lineJoin = "round"; g.strokeStyle = getComputedStyle(this.canvas).color; g.globalAlpha = 0.5; g.lineWidth = mean(s); g.stroke(new Path2D(path(s, 0, 0))); g.globalAlpha = 1;
     }
     const g = this.canvas.getContext("2d")!; g.save(); g.setLineDash([5, 4]); g.lineWidth = 1; g.strokeStyle = getComputedStyle(this.canvas).color;
     if (this.loop.length > 1) { g.beginPath(); this.loop.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); g.stroke(); }
@@ -168,42 +226,35 @@ export class InkSurface {
     this.steps.undo.disabled = !this.past.length; this.steps.redo.disabled = !this.future.length;
   }
 
-  private mean(s: Stroke) { return (s.p.reduce((a, p) => a + p[2], 0) / s.p.length) * s.w; }
-  private path({ p }: Stroke, x: number, y: number) {
-    const f = (n: number) => String(+n.toFixed(1)), n = p.length;
-    let d = `M${f(p[0][0] - x)} ${f(p[0][1] - y)}`;
-    for (let i = 1; i < n - 1; i++) d += `Q${f(p[i][0] - x)} ${f(p[i][1] - y)} ${f((p[i][0] + p[i + 1][0]) / 2 - x)} ${f((p[i][1] + p[i + 1][1]) / 2 - y)}`;
-    return d + `L${f(p[n - 1][0] - x + 0.1)} ${f(p[n - 1][1] - y)}`;
-  }
   get blank() { return !this.strokes.length; }
-  svg() {
-    const all = this.strokes.flatMap((s) => s.p), f = (n: number) => +n.toFixed(1);
-    const x = Math.min(...all.map((p) => p[0])) - 6, y = Math.min(...all.map((p) => p[1])) - 6;
-    const w = f(Math.max(...all.map((p) => p[0])) - x + 6), h = f(Math.max(...all.map((p) => p[1])) - y + 6);
-    const lines = this.strokes.map((s) => `<path d="${this.path(s, x, y)}" stroke-width="${f(this.mean(s))}"${s.t === "pencil" ? ' stroke-opacity="0.5"' : ""}/>`).join("");
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" stroke="#111" stroke-linecap="round" stroke-linejoin="round"><metadata>${JSON.stringify(this.strokes)}</metadata>${lines}</svg>`;
-  }
+  svg() { return draw(this.strokes); }
 }
 
 /** Handwriting comes first on the iPad; a phone or a computer starts with typing. */
 export const byHand = () => Platform.isTablet;
 
 /** The same paper in its own window, for one handwritten task, thought or card. */
-export class InkPad extends Modal {
-  private ink!: InkSurface;
-  constructor(app: App, private heading: string, private done: (svg: string, label: string) => void, private start?: { svg: string; label: string }) { super(app); }
+export class InkPad extends Keeping<{ svg: string; label: string; draft?: string }> {
+  /** What is written goes to the disk as you go, until it is kept. */
+  private draft: Draft | null = null; private changed = () => { (this.draft ??= new Draft(this.app, this.name, () => { const f = this.about?.at; return f instanceof TFile ? f : null; })).later(() => this.page()); };
+  private page() { return this.ink.blank ? null : { svg: this.ink.svg(), label: this.label.value }; }
+  private ink!: InkSurface; private label!: HTMLInputElement; private was = "";
+  constructor(app: App, private heading: string, private done: (svg: string, label: string, steps: Steps) => Save, private start?: { svg: string; label: string }, about: About = {}) { super(app, about, "ink " + heading); }
   static canReopen(svg: string) { return InkSurface.canReopen(svg); }
+  protected written() { const svg = this.ink.blank ? "" : this.ink.svg(), label = this.label.value; return (svg || label.trim()) && JSON.stringify([svg, label]) !== this.was ? { svg, label, ...(this.draft ? { draft: this.draft.id } : {}) } : null; }
+  protected settled() { void this.draft?.done(); }
   onOpen() {
     this.modalEl.addClasses(["bd-modal", "bd-ink-modal"]);
     this.titleEl.setText(this.heading);
-    this.ink = new InkSurface(this.contentEl, { start: this.start?.svg, changed: () => { keep.disabled = this.ink.blank; } });
-    const label = this.contentEl.createEl("input", { type: "text", attr: { placeholder: "Name to find it by (optional)", "aria-label": "Name" } });
-    label.value = this.start?.label ?? "";
+    const s = this.start, had = this.before(), now = had ?? s; this.draft = Draft.all.get(had?.draft ?? "") ?? null; if (s) { const l = linesOf(s.svg); this.was = JSON.stringify([l.length ? draw(l) : "", s.label]); }
+    this.ink = new InkSurface(this.contentEl, { start: now?.svg, changed: () => { keep.disabled = this.ink.blank; this.changed(); } });
+    const label = (this.label = this.contentEl.createEl("input", { type: "text", attr: { placeholder: "Name to find it by (optional)", "aria-label": "Name" } }));
+    label.value = now?.label ?? ""; label.oninput = () => { if (this.draft || !this.ink.blank) this.changed(); };
     const foot = this.contentEl.createDiv({ cls: "bd-modal-foot" });
-    foot.createEl("button", { cls: "bd-button", text: "Cancel" }).onclick = () => this.close();
+    foot.createEl("button", { cls: "bd-button", text: "Cancel" }).onclick = () => this.cancel();
     const keep = foot.createEl("button", { cls: "bd-solid", text: "Keep" });
     keep.disabled = this.ink.blank;
-    keep.onclick = () => { if (this.ink.blank) return; const svg = this.ink.svg(); this.close(); this.done(svg, label.value.trim()); };
+    keep.onclick = () => { if (!this.ink.blank) void this.keep((steps) => this.done(this.ink.svg(), label.value.trim(), steps)); };
   }
-  onClose() { this.ink?.stop(); this.contentEl.empty(); }
+  onClose() { if (this.ink && this.page()) this.changed(); super.onClose(); this.draft?.now(); this.ink?.stop(); }
 }

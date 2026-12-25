@@ -1,6 +1,7 @@
-import { Component, MarkdownRenderer, Notice, Platform, htmlToMarkdown, requestUrl, setIcon } from "obsidian";
+import { Component, Notice, Platform, htmlToMarkdown, requestUrl, setIcon } from "obsidian";
 import type BaseDesk from "./main";
 import { Win } from "./window";
+import { drawInert } from "./paste";
 
 const HOME = "https://www.google.com/";
 /** What was typed: an address, or words to search for. */
@@ -8,7 +9,8 @@ export function toUrl(t: string) {
   t = t.trim();
   if (!t) return HOME;
   if (/^https?:\/\//i.test(t)) return t;
-  return /^[^\s/]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(t) || /^localhost[:/]/.test(t) ? "https://" + t : "https://www.google.com/search?q=" + encodeURIComponent(t);
+  if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/\S*)?$/i.test(t)) return "http://" + t; // a device at home, without a certificate
+  return /^[^\s/]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(t) ? "https://" + t : "https://www.google.com/search?q=" + encodeURIComponent(t);
 }
 
 /** A small browser. Computers get a real one; tablets show pages that allow it, and the words of those that don't. */
@@ -60,7 +62,7 @@ export class Web {
       const top = box.createDiv({ cls: "bd-web-note" });
       top.createSpan({ text: "This site does not allow small windows, so these are its words. " });
       top.createEl("button", { cls: "bd-link", text: "Open the full page" }).onclick = () => window.open(u);
-      await MarkdownRenderer.render(p.app, text, box.createDiv(), "", life);
+      await drawInert(p.app, text, box.createDiv(), "", life);
     };
     page.addEventListener("click", (e) => {
       const a = (e.target as HTMLElement).closest<HTMLAnchorElement>(".bd-web-text a");
@@ -97,7 +99,7 @@ export class Web {
     const r = await requestUrl(u), doc = new DOMParser().parseFromString(r.text, "text/html");
     const title = doc.title.trim() || new URL(u).hostname;
     const f = await this.p.store.note(title.slice(0, 80), null, `${await toWords(r.text, u)}\n\nFrom [${title.replace(/[[\]]/g, "")}](${u})\n`);
-    await this.p.app.fileManager.processFrontMatter(f, (fm) => { fm.source = u; fm.reading = true; });
+    await this.p.store.props(f, (fm) => { fm.source = u; fm.reading = true; });
     new Notice("Kept in Reading.");
   }
 }

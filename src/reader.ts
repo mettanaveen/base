@@ -1,6 +1,6 @@
 import { PenView } from "./pen/view";
 import { Rescue } from "./rescue";
-import { VOICE } from "./recorder";
+import { ENDED, VOICE } from "./recorder";
 import { Live } from "./live";
 import { FileView, Notice, TFile, moment, setIcon, Modal } from "obsidian";
 import type BaseDesk from "./main";
@@ -142,27 +142,38 @@ export class VoiceBox {
     if (this.live) el.appendChild(this.live.el);
   }
   private async start() {
-    try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { new Notice("Couldn't use the microphone. Allow it for Obsidian in your device's settings.", 9000); return; }
+    if (this.asking || this.rec) return; this.asking = true; let stream: MediaStream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { new Notice("Couldn't use the microphone. Allow it for Obsidian in your device's settings.", 9000); return; } finally { this.asking = false; }
+    if (this.shut || !this.el.isConnected) { stream.getTracks().forEach((t) => t.stop()); return; } // closed meanwhile: nothing records unseen
+    this.stream = stream; try { this.record(stream); } catch (e) {
+      console.error("Base Desk: voice note", e); const live = this.live; stream.getTracks().forEach((t) => t.stop()); window.clearInterval(this.clock); this.rec = this.stream = this.live = null; if (live) { live.quietly = true; void live.end().catch(() => {}); } this.ink?.end(); new Notice(`The recording could not start: ${(e as Error).message}. You can try again.`, 9000); this.draw();
+    }
+  }
+  private asking = false; private shut = false;
+  /** The device ended it, by a call for example. */
+  private ended(rec: MediaRecorder) { if (this.rec !== rec) return; new Notice(ENDED, 0); void this.stop(); }
+  private record(stream: MediaStream) {
     const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t)), chunks: Blob[] = [];
     const live = (this.live = new Live(this.p));
-    const rec = (this.rec = new MediaRecorder(this.stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: VOICE })), made = this.made;
+    const rec = (this.rec = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: VOICE })), made = this.made;
     const copy = new Rescue(this.p, { ext: rec.mimeType.includes("webm") ? "webm" : "m4a", name: "voice note" }); let safe = false;
     const from = Date.now() / 1000; let till = 0; rec.addEventListener("stop", () => { till = Date.now(); this.ink?.end(); }); this.ink?.begin();
     rec.ondataavailable = (e) => { if (e.data.size) { chunks.push(e.data); copy.add(e.data); } };
-    this.kept = new Promise((ok) => { rec.onstop = () => void (async () => {
+    this.kept = new Promise((ok) => { rec.onstop = () => { this.ended(rec); void (async () => {
       try {
         if (!chunks.length) safe = true;
         if (chunks.length) { const s = this.p.store, path = await s.free(s.root() + "/Recordings", moment().format("YYYY-MM-DD HHmmss") + " voice note", rec.mimeType.includes("mp4") ? "m4a" : "webm"); const f: TFile = await this.p.app.vault.createBinary(path, await new Blob(chunks, { type: rec.mimeType }).arrayBuffer()); safe = true; this.ink?.made(f.path, from, (till || Date.now()) / 1000 - from); await made(f.path); if (this.el.isConnected && !this.rec) this.draw(); /* playable at once; the words follow */ const said = await live.end(); if (said.length) await this.words.set(f.path, Live.lines(said).replace(/^\[1\//gm, "[")); }
       } catch (e) { new Notice("The voice note could not be saved: " + (e as Error).message, 0); }
       await copy.done(safe).catch((e) => console.error("Base Desk: rescue copy", e)); ok();
-    })(); });
-    live.base = 1; live.begin(this.stream); rec.start(1000); this.n = 0; this.clock = window.setInterval(() => { this.n++; this.el.querySelector(".bd-voice-time")?.setText(this.time(this.n)); }, 1000); this.draw();
+    })(); }; });
+    stream.getAudioTracks()[0]?.addEventListener("ended", () => this.ended(rec));
+    live.base = 1; live.begin(stream); try { rec.start(1000); } catch (e) { void copy.done(true).catch(() => {}); throw e; } this.n = 0; this.clock = window.setInterval(() => { this.n++; this.el.querySelector(".bd-voice-time")?.setText(this.time(this.n)); }, 1000); this.draw();
   }
   private live: Live | null = null;
   private kept: Promise<void> = Promise.resolve();
-  private async stop() { window.clearInterval(this.clock); this.rec?.stop(); this.stream?.getTracks().forEach((t) => t.stop()); this.rec = this.stream = null; await this.kept; this.live = null; this.n = 0; if (this.el.isConnected) this.draw(); }
+  private async stop() { window.clearInterval(this.clock); const rec = this.rec, live = this.live; this.rec = null; if (rec && rec.state !== "inactive") rec.stop(); this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null; await this.kept; if (this.live === live) this.live = null; if (!this.rec) this.n = 0; if (this.el.isConnected) this.draw(); }
   /** Closing while it records keeps what was said. */
-  close() { if (this.rec) void this.stop(); this.el.querySelectorAll("audio").forEach((a) => a.pause()); this.el.remove(); this.ink?.quiet(); this.gone(); }
+  close() { this.shut = true; if (this.rec) void this.stop(); this.el.querySelectorAll("audio").forEach((a) => a.pause()); this.el.remove(); this.ink?.quiet(); this.gone(); }
 }
 
 /** Choose what the AI reads: up to ten pages of a PDF, or all its text. Nothing is sent until the question is. */

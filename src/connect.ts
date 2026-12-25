@@ -73,17 +73,19 @@ export class Connect {
     a = this.page(a); b = this.page(b); if (this.linked(a).some((x) => x.path === b.path)) return;
     // The page itself carries the link; a PDF is never changed, so its hidden page does.
     const own = (f: TFile) => (f.extension === "md" ? f : null), at = own(a) ?? own(b) ?? this.carriers(a)[0] ?? this.carriers(b)[0] ?? (await this.p.store.sideFile(a, "")), to = at === own(b) || (at !== own(a) && this.carriers(b).includes(at)) ? a : b;
-    await this.p.app.fileManager.processFrontMatter(at, (m) => { m.related = [...[m.related ?? []].flat(), `[[${to.path}]]`]; }); await this.settle(() => this.linked(a).some((x) => x.path === b.path));
+    await this.p.store.props(at, (m) => { m.related = [...[m.related ?? []].flat(), `[[${to.path}]]`]; }); await this.settle(() => this.linked(a).some((x) => x.path === b.path));
   }
   async unlink(a: TFile, b: TFile) {
     a = this.page(a); b = this.page(b);
     for (const [f, o] of [[a, b], [b, a]]) for (const c of this.carriers(f)) if (this.to(c).some((x) => x.path === o.path))
-      await this.p.app.fileManager.processFrontMatter(c, (m) => { m.related = [m.related ?? []].flat().filter((l: unknown) => { const x = this.p.store.resolve(l, c.path); return !x || this.page(x).path !== o.path; }); if (!m.related.length) delete m.related; });
+      await this.p.store.props(c, (m) => { m.related = [m.related ?? []].flat().filter((l: unknown) => { const x = this.p.store.resolve(l, c.path); return !x || this.page(x).path !== o.path; }); if (!m.related.length) delete m.related; });
     await this.settle(() => !this.linked(a).some((x) => x.path === b.path));
   }
   private async settle(ok: () => boolean) { for (let i = 0; i < 40 && !ok(); i++) await sleep(50); }
   private pairs() { return (this.p.app.loadLocalStorage(APART) as [string, string][] | null) ?? []; }
   private apart(f: TFile) { return this.pairs().filter((x) => x.includes(f.path)).map(([a, b]) => (a === f.path ? b : a)); }
+  /** "Not related" stays with a page under its new name. */
+  moved(from: string, to: string) { const all = this.pairs(); if (all.some((x) => x.includes(from))) this.p.app.saveLocalStorage(APART, all.map((x) => x.map((p) => (p === from ? to : p)))); }
   part(a: TFile, b: TFile) { this.p.app.saveLocalStorage(APART, [...this.pairs(), [this.page(a).path, this.page(b).path]].slice(-500)); }
 }
 

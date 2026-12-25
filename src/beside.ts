@@ -1,46 +1,131 @@
-import { FileView, Menu, Notice, TFile, debounce, normalizePath, setIcon } from "obsidian";
+import { type App, FileView, Menu, Notice, TFile, normalizePath, setIcon } from "obsidian";
+import { pastes, preview } from "./paste";
 import type BaseDesk from "./main";
+import { COPY, FAR_SIDE, copiesLast, far, ownOf } from "./data";
 import { FINE } from "./engines";
-import { InkSurface, byHand } from "./ink";
+import { InkSurface, NONE, byHand } from "./ink";
+import { Keeper } from "./keeper";
 import { Confirm } from "./modals";
+import { W, empty, fresh, put as point, read as readInk } from "./pen/ink";
+import { mend, part, safely } from "./pen/keep";
 
 /** A note beside or below one page. The place is a share of the page, so it stays right at any size. */
 export interface Note { kind: "S" | "F"; text: string; ink: string; at: [number, number] | null }
-interface Page { key: string; n: number; notes: Note[]; paper: string; ruled: boolean; voice: string[]; words?: Record<string, string>; marks?: Mark[] }
+interface Page { key: string; n: number; notes: Note[]; paper: string; ruled: boolean; voice: string[]; words?: Record<string, string>; marks?: Mark[]; /** written in the file by hand, where nothing of ours goes */ more?: string }
 /** Highlighted words of a PDF: their boxes as shares of the page. The PDF file is not changed. */
 interface Mark { text: string; boxes: number[][] }
 export interface PageOf { at: number; of: number; go: (n: number) => void }
 
-const NONE = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
+/** Windows ends its lines with two signs. */
+const plain = (t: string) => t.replace(/\r\n?/g, "\n");
+const PAGE = /^## Page (\d+)(?: %%(.+?)%%)?[ \t\r]*$/m;
+
+/** Properties that another version of side notes has and ours does not: what to do with ours, or null. Lists are put together; of one value ours stays. */
+export function theirProps(here: Record<string, any>, there: Record<string, any>): ((m: any) => void) | null {
+  const list = (k: string, ...l: unknown[]) => ["related", "tags", "aliases", "cssclasses"].includes(k) || l.some(Array.isArray), fresh = (k: string, x: unknown, y: unknown) => x != null && (y == null || (list(k, x, y) && [x].flat().some((z) => ![y].flat().includes(z))));
+  const l = Object.entries(there).filter(([k, x]) => k !== "of" && k !== "position" && fresh(k, x, here[k])); return l.length ? (m) => { for (const [k, x] of l) if (fresh(k, x, m[k])) m[k] = m[k] == null ? x : [...new Set([m[k], x].flat())]; } : null;
+}
+
+const told = new WeakMap<BaseDesk, Set<string>>();
+/** There is more on this PDF in another folder of the Desk, as after its settings were reset. Nothing is joined unasked: it may be an old copy. */
+export function beside(p: BaseDesk, f: TFile, join: () => Promise<unknown>) {
+  const had = told.get(p) ?? new Set(); told.set(p, had); if (had.has(f.path)) return; had.add(f.path);
+  const n = new Notice(`There is more on this PDF in "${f.path}". `, 0); n.messageEl.createEl("button", { cls: "bd-notice-button", text: "Put together" }).onclick = () => { n.hide(); void join().catch((e) => { had.delete(f.path); new Notice(`This could not be put together: ${(e as Error).message}. Both are still there.`, 12000); }); };
+}
+
+// iPadOS may end the app in the middle of a write, and then half of the file is there, or nothing. So the text is put down on this device first, until it was read back.
+const DUE = "base-desk-side-notes-due"; type Due = Record<string, { was: string; now: string }>;
+const dues = (a: App) => { const d = a.loadLocalStorage(DUE); return (d && typeof d === "object" ? d : {}) as Due; }, hold = (a: App, d: Due) => { try { a.saveLocalStorage(DUE, Object.keys(d).length ? d : null); } catch (e) { console.error("Base Desk: side notes", e); } }; // full: it is written as before
+/** This text goes into this file now. `was` is empty for a new one. */
+export const due = (a: App, path: string, was: string, now: string) => hold(a, { ...dues(a), [path]: { was, now } });
+export const landed = (a: App, path: string) => { const d = dues(a); if (path in d) { delete d[path]; hold(a, d); } };
+/** At the start: side notes that were being written when the app ended. */
+export async function finish(a: App) {
+  const v = a.vault, body = (t: string) => t.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, ""); for (const [path, { was, now }] of Object.entries(dues(a))) try {
+    const f = v.getFileByPath(path); if (!f) { if (!was) { if (!v.getFolderByPath(path.split("/").slice(0, -1).join("/"))) continue; if ((await v.read(await v.create(path, now))) !== now) throw new Error("not written whole"); } landed(a, path); continue; } // one that was there and is gone was thrown away or renamed
+    const cut = (t: string) => t === was || part(t, now) || (!!was && part(t, was)) || body(t) === t;
+    const early = (t: string) => body(t) !== body(now) && body(now).startsWith(body(t).replace(/[\0\uFFFD]+$/, "").trimEnd()); const head = (t: string) => t.slice(0, t.length - body(t).length);
+    await safely(v, f, (t) => { if (t === now) return t; if (cut(t)) return now; if (early(t)) return head(t) === head(was) ? now : head(t) + body(now); /* properties of another device stay */ try { return SideFile.joined(t, now); } catch { return now; } }); landed(a, path); // another device wrote there meanwhile: both
+  } catch (e) { console.error("Base Desk: side notes that were being written", path, e); }
+}
 
 /** One readable Markdown page per book or notebook: "Page 2", then S1, S2, F1, the side paper and voice notes. */
 export class SideFile {
   pages: Page[] = [];
   private file: TFile | null = null;
-  private saving: Promise<void> = Promise.resolve();
   private last = "";
+  /** What is being written, and what was there before. Until all of it is in the file, half of it is no change from outside: it would take notes away here. */
+  private half: { was: string; now: string } | null = null;
+  private cut(t: string) { const h = this.half; return !!h && t !== h.was && (part(t, h.now) || part(t, h.was)); }
+  /** Other notes were being put into the file when it was cut off. It is put right before anything else is written, or read from it. */
+  private hurt: { was: string; bad: (t: string) => boolean } | null = null;
+  private async heal(f: TFile) { const v = this.p.app.vault, h = this.hurt; if (!h) return; await v.process(f, (t) => (h.bad(t) ? h.was : t)); if (h.bad(await v.read(f))) throw new Error(`"${f.path}" could not be put right yet`); this.hurt = null; }
   constructor(private p: BaseDesk, private of: TFile) {}
 
-  find(): TFile | null {
-    if (this.file && this.p.app.vault.getFileByPath(this.file.path)) return this.file;
-    const dir = this.p.store.root() + "/Side notes/";
-    for (const f of this.p.app.vault.getMarkdownFiles()) {
-      if (!f.path.startsWith(dir)) continue;
-      const l = /\[\[([^\]|]+)/.exec(String(this.p.store.fm(f).of ?? ""))?.[1];
-      if (l && this.p.app.metadataCache.getFirstLinkpathDest(l, f.path)?.path === this.of.path) return (this.file = f);
+  find(): TFile | null { return this.files().own; }
+  /** The file with the notes, and others that were saved for the handwriting on this PDF, before it was known which PDF that is. */
+  private files(): { own: TFile | null; more: TFile[] } {
+    const v = this.p.app.vault, dir = this.p.store.root() + "/Side notes/", direct: TFile[] = [], ink: TFile[] = [], had = this.file && v.getFileByPath(this.file.path);
+    const near = (f: TFile) => f.path.startsWith(dir), away: TFile[] = []; for (const f of v.getMarkdownFiles().filter((f) => near(f) || FAR_SIDE.test(f.path)).sort((a, b) => far(a.path) - far(b.path) || copiesLast(a, b))) {
+      const l = /\[\[([^\]|]+)/.exec(String(this.p.store.fm(f).of ?? ""))?.[1], to = l ? this.p.app.metadataCache.getFirstLinkpathDest(l, f.path) : null;
+      if (!near(f)) { if (to?.path === this.of.path) away.push(f); } else if (to?.path === this.of.path) direct.push(f); else if (to && this.p.store.bookOf(to)?.path === this.of.path) { ink.push(f); this.inks.set(f.path, to); }
     }
-    return null;
+    this.away = direct.length || ink.length ? away.filter((f) => !far(f.path)) : []; this.file = had && (direct.includes(had) || !direct.length) ? had : direct[0] ?? ink[0] ?? away[0] ?? null; // a copy beside its own file is joined with that one first
+    return { own: this.file, more: ink.filter((f) => f !== this.file && !(COPY.test(f.name) && ownOf(v, f))) };
   }
-  async read() {
-    const f = this.find();
-    this.pages = f ? SideFile.parse((this.last = await this.p.app.vault.read(f))) : [];
+  /** The name of a new file that could not be written yet. */
+  private born = "";
+  private inks = new Map<string, TFile>();
+  /** Handwriting knows its pages by name, a PDF by number: notes saved for the one are found on the page of the other. */
+  private async pdfKeys(f: TFile, text: string): Promise<(t: string) => string> {
+    const HEAD = /^## Page \d+ %%(.+?)%%/gm, ink = this.inks.get(f.path); if (ink?.extension !== "basepen" || !HEAD.test(text)) return (t) => t;
+    const at = new Map<string, number>(); try { readInk(await this.p.app.vault.cachedRead(ink)).pages.forEach((g, i) => { if (g.pdf) at.set(g.id ?? "p" + (i + 1), g.pdf); }); } catch (e) { console.error("Base Desk: side notes of", ink.path, e); }
+    return (t) => t.replace(/^## Page \d+ %%(.+?)%%/gm, (l, k: string) => (at.has(k) ? "## Page " + at.get(k) : l));
+  }
+  private async text1(f: TFile) { const t = await this.p.app.vault.read(f); return (await this.pdfKeys(f, t))(t); }
+  /** All notes of this PDF, also those that still stand in another file. */
+  private async all({ own, more }: { own: TFile | null; more: TFile[] }) {
+    let t = own ? await this.text1(own) : ""; for (const f of more) try { t = SideFile.joined(t, await this.text1(f)); } catch (e) { console.error("Base Desk: side notes not joined", f.path, e); } return t;
+  }
+  /** Side notes that stand in another file go into ours; then that file goes to Trash. */
+  private async gather(own: TFile, f: TFile) {
+    const a = this.p.app, v = a.vault, raw = await v.read(f), text = (await this.pdfKeys(f, raw))(raw), mine = await this.pdfKeys(own, await v.read(own)); try { SideFile.joined(await v.read(own), text); } catch (e) { console.error("Base Desk: side notes not joined", f.path, e); return; }
+    await safely(v, own, (t) => { const now = SideFile.joined(mine(t), text); this.hurt = { was: t, bad: (x) => x !== t && (part(x, now) || part(x, t)) }; due(a, own.path, t, now); return now; }); this.hurt = null;
+    const also = theirProps(this.p.store.fm(own), this.p.store.fm(f)); if (also) {
+      const was = await v.read(own), rest = (t: string) => t.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, ""), cut = (t: string) => t !== was && (rest(t) === t || (rest(t) !== rest(was) && rest(was).startsWith(rest(t).replace(/[\0\uFFFD]+$/, ""))));
+      this.hurt = { was, bad: cut }; due(a, own.path, was, was); try { await a.fileManager.processFrontMatter(own, also); if (cut(await v.read(own))) throw new Error(`"${own.path}" could not be written whole`); this.hurt = null; } catch (e) { await mend(v, own, cut, () => was); throw e; }
+    }
+    if ((await v.read(f)) === raw) await a.fileManager.trashFile(f).catch((e) => console.error("Base Desk: side notes are in twice", f.path, e));
+  }
+  /** Side notes on this PDF in another folder of the Desk, while ours has some too. */
+  private away: TFile[] = [];
+  async read() { const l = this.files(); if (l.own) this.take(await this.all(l)); for (const f of this.away) await this.offer(l.own!, f).catch((e) => console.error("Base Desk: side notes elsewhere", f.path, e)); }
+  private async offer(own: TFile, f: TFile) {
+    const v = this.p.app.vault, all = await v.read(own); let more = false; try { more = SideFile.joined(all, await v.read(f)) !== SideFile.joined(all, all); } catch { return; } if (!more) return;
+    beside(this.p, f, async () => { await this.save(); const at = this.files().own; if (!at || v.getFileByPath(f.path) !== f) return; await this.gather(at, f); landed(this.p.app, at.path); await this.changed(at); });
+  }
+  /** What the file says now goes into what is open here: only what changed there since it was last read. A note changed on both sides is there twice. */
+  private take(now: string) {
+    const note = (n: Note) => JSON.stringify([n.kind, n.text.trim(), n.ink, n.at?.map((x) => x.toFixed(4))]), mark = (m: Mark) => JSON.stringify([m.text.replace(/\s+/g, " ").replace(/%%/g, "%"), m.boxes.map((b) => b.map((x) => x.toFixed(4)))]), was = SideFile.parse(this.last), is = SideFile.parse(now); this.last = now;
+    const mix = <T extends object>(ours: T[], was: T[], is: T[], key: (x: T) => string) => {
+      const had = new Set(was.map(key)), has = new Set(is.map(key)), gone = was.filter((x) => !has.has(key(x))), come = is.filter((x) => !had.has(key(x)));
+      for (const g of gone) { const i = ours.findIndex((x) => key(x) === key(g)), k = come.findIndex((x) => is.indexOf(x) === was.indexOf(g)); if (i < 0) continue; if (k < 0) ours.splice(i, 1); else Object.assign(ours[i], come.splice(k, 1)[0]); }
+      for (const c of come) if (!ours.some((x) => key(x) === key(c))) ours.push(c);
+    };
+    for (const key of new Set([...was, ...is].map((q) => q.key))) {
+      const a = was.find((q) => q.key === key), none: Page = { key, n: a?.n ?? 0, notes: [], paper: "", ruled: false, voice: [] }, w = a ?? none, t = is.find((q) => q.key === key) ?? none, o = this.has(key); if (!o) { this.pages.push(t); continue; }
+      mix(o.notes, w.notes, t.notes, note); const marks = (o.marks ??= []); mix(marks, w.marks ?? [], t.marks ?? [], mark); if (!marks.length) delete o.marks;
+      if (t.paper !== w.paper) { if (o.paper === w.paper) o.paper = t.paper; else if (t.paper && t.paper !== o.paper && !o.notes.some((x) => x.ink === t.paper)) o.notes.push({ kind: "S", text: "Side paper from another device", ink: t.paper, at: null }); }
+      if (t.more !== w.more) o.more = t.more;
+      if (t.ruled !== w.ruled) o.ruled = t.ruled;
+      o.voice = [...o.voice.filter((v) => t.voice.includes(v) || !w.voice.includes(v)), ...t.voice.filter((v) => !w.voice.includes(v) && !o.voice.includes(v))]; for (const [v, x] of Object.entries(t.words ?? {})) if (x !== w.words?.[v]) (o.words ??= {})[v] = x;
+    }
   }
   /** True when the page was changed on another device or by hand. */
   async changed(f: TFile) {
-    if (f.path !== this.find()?.path) return false;
-    const now = await this.p.app.vault.read(f);
-    if (now === this.last) return false;
-    this.last = now; this.pages = SideFile.parse(now); return true;
+    if (!FAR_SIDE.test(f.path)) return false; const l = this.files(); if (f !== l.own && !l.more.includes(f)) return false;
+    if (this.hurt && l.own && this.hurt.bad(await this.p.app.vault.read(l.own))) return false; const now = await this.all(l); if (now === this.last || (this.half && (now === this.half.now || this.cut(now)))) return false;
+    this.take(now); return true;
   }
   page(key: string, n: number): Page {
     let x = this.pages.find((q) => q.key === key);
@@ -49,10 +134,20 @@ export class SideFile {
   }
   has(key: string) { return this.pages.find((q) => q.key === key); }
 
+  private static lines(a = "", b = "") { const own = a.split("\n"); return [a, ...b.split("\n").filter((l) => l.trim() && !own.includes(l))].filter(Boolean).join("\n"); }
+  /** One file with the notes of both versions. A note that differs is there twice. Of what can be there only once, ours stays. */
+  static joined(ours: string, theirs: string): string {
+    if (![ours, theirs].every((t) => /^of:/m.test(/^---\n([\s\S]*?)\n---(\n|$)/.exec(plain(t))?.[1] ?? ""))) throw new Error("one of the two versions is damaged: it does not say which PDF it belongs to"); // both stay, and the whole one is found
+    const s = new SideFile(null!, null!), had = SideFile.parse(ours), lines = SideFile.lines; s.pages = SideFile.parse(ours); s.take(theirs);
+    for (const h of had) { const o = s.has(h.key)!; o.more = lines(h.more, o.more) || undefined; if (h.words) o.words = { ...o.words, ...h.words }; }
+    const top = SideFile.top(ours), head = /^---\n[\s\S]*?\n---\n?/.exec(top)?.[0] ?? "", loose = (t: string) => t.replace(/^---\n[\s\S]*?\n---\n?/, "").trim(), own = lines(loose(top), loose(SideFile.top(theirs))); return head + "\n" + (own ? own + "\n\n" : "") + s.text();
+  }
+  /** What stands above the first page: put there by hand, and left alone. */
+  private static top(text: string) { text = plain(text); const head = /^---\n[\s\S]*?\n---\n?/.exec(text)?.[0] ?? "", rest = text.slice(head.length), at = rest.search(PAGE), own = (at < 0 ? rest : rest.slice(0, at)).trim(); return head + "\n" + (own ? own + "\n\n" : ""); }
   static parse(text: string): Page[] {
-    const out: Page[] = []; let page: Page | null = null, note: Note | null = null, part = "";
-    for (const l of text.replace(/^---\n[\s\S]*?\n---\n?/, "").split("\n")) {
-      const p = /^## Page (\d+)(?: %%(.+?)%%)?\s*$/.exec(l), h = /^### (S\d+|F\d+|Side paper|Voice|Highlights)(?: %%(.*?)%%)?\s*$/.exec(l), img = /^!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\s*$/.exec(l);
+    const out: Page[] = []; let page: Page | null = null, note: Note | null = null, part = ""; const by = (p: Page, l: string) => { if (l.trim()) p.more = (p.more ? p.more + "\n" : "") + l; };
+    for (const l of plain(text).replace(/^---\n[\s\S]*?\n---\n?/, "").split("\n")) {
+      const p = PAGE.exec(l), h = /^### (S\d+|F\d+|Side paper|Voice|Highlights)(?: %%(.*?)%%)?\s*$/.exec(l), img = /^!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\s*$/.exec(l);
       if (p) { out.push((page = { key: p[2] ?? p[1], n: +p[1], notes: [], paper: "", ruled: false, voice: [] })); note = null; part = ""; continue; }
       if (!page) continue;
       if (h) {
@@ -61,17 +156,25 @@ export class SideFile {
         else if (part === "Side paper") page.ruled = /ruled/.test(h[2] ?? "");
         continue;
       }
-      if (part === "Highlights") { const m = /^- (.*?) %%([\d. ;]+)%%\s*$/.exec(l); if (m) (page.marks ??= []).push({ text: m[1], boxes: m[2].split(";").map((b) => b.trim().split(" ").map(Number)).filter((b) => b.length === 4) }); }
-      else if (part === "Voice") { const q = /^> ?(.*)$/.exec(l), last = page.voice[page.voice.length - 1]; if (img) page.voice.push(img[1]); else if (q && last) { const w = (page.words ??= {}); w[last] = (w[last] ? w[last] + "\n" : "") + q[1]; } }
-      else if (part === "Side paper") { if (img) page.paper = img[1]; }
+      if (part === "Highlights") { const m = /^- (.*?) %%([\d. ;]+)%%\s*$/.exec(l); if (m) (page.marks ??= []).push({ text: m[1], boxes: m[2].split(";").map((b) => b.trim().split(" ").map(Number)).filter((b) => b.length === 4) }); else by(page, l); }
+      else if (part === "Voice") { const q = /^> ?(.*)$/.exec(l), last = page.voice[page.voice.length - 1]; if (img) page.voice.push(img[1]); else if (q && last) { const w = (page.words ??= {}); w[last] = (w[last] ? w[last] + "\n" : "") + q[1]; } else by(page, l); }
+      else if (part === "Side paper") { if (img && !page.paper) page.paper = img[1]; else by(page, l); }
       else if (note) { if (img && !note.ink && /\.svg$/.test(img[1])) note.ink = img[1]; else note.text += l + "\n"; }
+      else by(page, l);
     }
     for (const p of out) for (const n of p.notes) n.text = n.text.trim();
-    return out;
+    // Two parts for one page are one page: nothing of the second is left out, and what both say is there once.
+    const one = new Map<string, Page>(), say = (n: Note) => JSON.stringify(n); for (const p of out) {
+      const o = one.get(p.key); if (!o) { one.set(p.key, p); continue; } const had = new Set(o.notes.map(say)), marks = new Set((o.marks ?? []).map((m) => JSON.stringify(m)));
+      if (!o.paper) { o.paper = p.paper; o.ruled ||= p.ruled; } else if (p.paper && p.paper !== o.paper) p.notes.push({ kind: "S", text: "Side paper from another device", ink: p.paper, at: null });
+      o.notes.push(...p.notes.filter((n) => !had.has(say(n)))); o.voice.push(...p.voice.filter((v) => !o.voice.includes(v))); if (p.marks) o.marks = [...(o.marks ?? []), ...p.marks.filter((m) => !marks.has(JSON.stringify(m)))]; o.more = SideFile.lines(o.more, p.more) || undefined;
+      for (const [v, w] of Object.entries(p.words ?? {})) (o.words ??= {})[v] = SideFile.lines(o.words[v], w);
+    }
+    return [...one.values()];
   }
   private text() {
-    return this.pages.filter((p) => p.notes.length || p.paper || p.voice.length || p.marks?.length).sort((a, b) => a.n - b.n).map((p) => {
-      let s = `## Page ${p.n}${p.key === String(p.n) ? "" : ` %%${p.key}%%`}\n\n`;
+    return this.pages.filter((p) => p.notes.length || p.paper || p.voice.length || p.marks?.length || p.more).sort((a, b) => a.n - b.n).map((p) => {
+      let s = `## Page ${p.n}${p.key === String(p.n) ? "" : ` %%${p.key}%%`}\n\n${p.more ? p.more + "\n\n" : ""}`;
       for (const k of ["S", "F"] as const) p.notes.filter((n) => n.kind === k).forEach((n, i) => { s += `### ${k}${i + 1}${n.at ? ` %%at ${n.at.map((x) => x.toFixed(4)).join(" ")}%%` : ""}\n\n${n.text ? n.text + "\n\n" : ""}${n.ink ? `![[${n.ink}]]\n\n` : ""}`; });
       if (p.paper) s += `### Side paper${p.ruled ? " %%ruled%%" : ""}\n\n![[${p.paper}]]\n\n`;
       if (p.marks?.length) s += `### Highlights\n\n${p.marks.map((m) => `- ${m.text.replace(/\s+/g, " ").replace(/%%/g, "%")} %%${m.boxes.map((b) => b.map((x) => x.toFixed(4)).join(" ")).join("; ")}%%`).join("\n")}\n\n`;
@@ -79,13 +182,20 @@ export class SideFile {
       return s;
     }).join("");
   }
-  save() {
-    this.saving = this.saving.then(async () => {
-      const v = this.p.app.vault, f = this.find(), body = this.text();
-      if (!f) { if (!body) return; this.file = await this.p.store.sideFile(this.of, body); this.last = await v.read(this.file); return; }
-      await v.process(f, (old) => (this.last = (/^---\n[\s\S]*?\n---\n?/.exec(old)?.[0] ?? "") + "\n" + body));
-    }).catch((e) => { new Notice("The side notes could not be saved: " + (e as Error).message, 9000); });
-    return this.saving;
+  /** Also tried again when it fails, and done at once when the app goes to the background. */
+  private keeper = new Keeper(() => this.write(), 700, this.of);
+  later() { this.keeper.later(); }
+  save() { return this.keeper.now(); }
+  private async write() {
+      const v = this.p.app.vault, { own: f, more } = this.files();
+      const a = this.p.app; if (!f) {
+        const body = this.text(); if (!body) return; let at = "", text = ""; try { const made = await this.p.store.sideFile(this.of, body, (p, t) => { if (this.born && this.born !== p) landed(a, this.born); this.born = at = p; due(a, p, "", (text = t)); }), is = await v.read(made); if (part(is, text)) throw new Error(`"${at}" could not be written whole`); this.file = made; this.last = is; landed(a, at); this.born = ""; return; }
+        catch (e) { const fs = v.adapter, half = at && (await fs.exists(at)) && part(await fs.read(at).catch(() => text), text), known = v.getFileByPath(at); if (half) await (known ? v.delete(known) : fs.remove(at)).catch(() => {}); throw e; } // else the next try gets another name
+      }
+      await this.heal(f); for (const x of more) await this.gather(f, x);
+      const keys = await this.pdfKeys(f, await v.read(f)); let was = this.last;
+      try { await safely(v, f, (t) => { const old = this.cut(t) ? this.half!.was : keys(t); if (old !== was) { this.last = was; this.take(old); } was = old; const now = SideFile.top(old) + this.text(); this.half = { was, now }; due(a, f.path, t, now); return now; }); landed(a, f.path); this.last = this.half!.now; this.half = null; }
+      catch (e) { this.last = was; throw e; }
   }
 }
 
@@ -97,17 +207,17 @@ export class Beside {
   private grown = new Set<Note>();
   private tools = new Map<Note, "pen" | "eraser" | "text">();
   private inks: InkSurface[] = [];
-  private paperInk: InkSurface | null = null;
+  private paperInk: InkSurface | null = null; private paperOf = ""; /** of the side paper of each page */ private undos = new Map<string, InkSurface["back"]>();
   private pointing: Note | null = null;
   private seen = ""; private drawn = ""; private frame = 0; private tick = 0; private dead = false;
   private draft = new Map<string, Note>();
-  private save = debounce(() => void this.file.save(), 700, true);
+  private save = () => this.file.later();
 
   constructor(private p: BaseDesk, private v: FileView, private of: TFile, private kind: "notebook" | "pdf" | "note" | "board", private pages: () => PageOf, private marked: () => void) {
     this.file = new SideFile(p, of);
     const host = v.containerEl;
     this.col = host.createDiv({ cls: "bd-by bd-by-side" }); this.low = host.createDiv({ cls: "bd-by bd-by-low" }); this.sheet = host.createDiv({ cls: "bd-by bd-by-paper" });
-    host.addEventListener("pointerdown", (e) => { const t = e.target as HTMLElement; if (!t.closest(".bd-tools")) { this.onPaper = this.sheet.contains(t); if (this.inPaper) this.v.containerEl.querySelectorAll<HTMLButtonElement>('.bd-tools [aria-label="Undo"], .bd-tools [aria-label="Redo"]').forEach((x) => { x.disabled = false; }); } }, true);
+    host.addEventListener("pointerdown", (e) => { const t = e.target as HTMLElement; if (!t.closest(".bd-tools, .bd-card")) { this.onPaper = this.sheet.contains(t); if (this.inPaper) this.v.containerEl.querySelectorAll<HTMLButtonElement>('.bd-tools [aria-label="Undo"], .bd-tools [aria-label="Redo"]').forEach((x) => { x.disabled = false; }); } }, true);
     this.arrows = document.createElementNS("http://www.w3.org/2000/svg", "svg"); this.arrows.addClass("bd-by-arrows"); host.appendChild(this.arrows);
     void this.file.read().then(() => {
       if (this.dead) return;
@@ -117,7 +227,8 @@ export class Beside {
       this.draw();
     });
     const ref = p.app.vault.on("modify", (f) => { if (f instanceof TFile) void this.file.changed(f).then((c) => { if (c && !this.dead) { this.seen = ""; this.draw(); } }); });
-    p.registerEvent(ref); this.off = () => p.app.vault.offref(ref);
+    const come = p.app.metadataCache.on("changed", (f) => void this.file.changed(f).then((c) => { if (c && !this.dead) { this.seen = ""; this.draw(); } })); // notes that arrive in a file of their own
+    p.registerEvent(ref); p.registerEvent(come); this.off = () => { p.app.vault.offref(ref); p.app.metadataCache.offref(come); };
     const step = () => { if (this.dead) return; this.frame = requestAnimationFrame(step); this.follow(); };
     this.frame = requestAnimationFrame(step);
   }
@@ -127,7 +238,7 @@ export class Beside {
     for (const e of [this.col, this.low, this.sheet, this.arrows]) e.remove();
     const s = this.v.containerEl.style; for (const k of ["--by-l", "--by-r", "--by-b"]) s.removeProperty(k);
   }
-  private stopInk() { this.inks.forEach((i) => i.stop()); this.inks = []; this.paperInk?.stop(); this.paperInk = null; }
+  private stopInk() { this.flush(); this.inks.forEach((i) => i.stop()); this.inks = []; if (this.paperInk) this.undos.set(this.paperOf, this.paperInk.back); this.paperInk?.stop(); this.paperInk = null; }
 
   private key(n = this.pages().at) { const b = this.kind === "notebook" && this.twin ? (this.v as any).surface?.document?.pages?.[n - 1]?.backdrop : null; if (b?.kind === "pdf") return String(b.page + 1); return this.kind === "notebook" ? String((this.v as any).surface?.document?.pages?.[n - 1]?.id ?? n) : this.kind === "note" ? "1" : String(n); }
   private here() { const n = this.pages().at; return this.file.page(this.key(n), n); }
@@ -240,7 +351,7 @@ export class Beside {
     const fold = () => { if (up) this.grown.delete(x); else this.grown.add(x); if (this.pointing === x) this.pointing = null; this.draw(); };
     b.onclick = fold;
     this.icon(row, "trash-2", "Delete note " + no, () => {
-      const go = () => { page.notes.remove(x); if (this.pointing === x) this.pointing = null; const ink = x.ink && this.p.app.vault.getFileByPath(x.ink); if (ink) void this.p.store.trash(ink); this.save(); this.draw(); };
+      const go = () => { page.notes.remove(x); this.forget(x); if (this.pointing === x) this.pointing = null; const ink = x.ink && this.p.app.vault.getFileByPath(x.ink); if (ink) void this.p.store.trash(ink); this.save(); this.draw(); };
       if (x.text || x.ink) new Confirm(this.p.app, "Delete this note?", "Its arrow goes too.", "Delete", go).open(); else go();
     });
     if (!up) return;
@@ -255,28 +366,35 @@ export class Beside {
     this.icon(top, "chevron-up", "Fold note", fold);
     if (this.pointing === x) body.createDiv({ cls: "bd-by-hint", text: "Tap the page where the arrow goes." });
     if (tool === "text") {
-      const a = body.createEl("textarea", { attr: { "aria-label": "Text of note " + no, placeholder: "Type here" } }); a.value = x.text;
+      const a = body.createEl("textarea", { attr: { "aria-label": "Text of note " + no, placeholder: "Type here" } }); a.value = x.text; pastes(a); preview(this.p.app, a, () => "")();
       a.oninput = () => { x.text = a.value.replace(/^(#{2,3} )/gm, "\\$1").trimEnd(); name.setText(say()); this.save(); };
       if (x.ink) { const f = this.p.app.vault.getFileByPath(x.ink); if (f) body.createEl("img", { cls: "bd-by-img", attr: { src: this.p.app.vault.getResourcePath(f), alt: "Handwriting" } }); }
       return;
     }
     const place = body.createDiv({ cls: "bd-by-ink" });
-    void this.svg(x.ink).then((svg) => {
+    void this.svg(x, () => x.ink).then((svg) => {
       if (this.dead || !place.isConnected) return;
-      const ink: InkSurface = new InkSurface(place, { page: 720, start: svg, changed: this.keep(() => ink, () => x.ink, (path) => { x.ink = path; name.setText(say()); }) });
-      ink.use(tool); this.inks.push(ink);
+      const ink: InkSurface = new InkSurface(place, { page: 720, start: svg, changed: this.keep(x, () => ink, () => x.ink, (path) => { x.ink = path; name.setText(say()); }) });
+      ink.use(tool); this.inks.push(ink); place.querySelector("canvas")!.style.setProperty("--low", String(Math.ceil(ink.depth + 12))); // all of it shows, also where the sheet is low
     });
   }
-  private async svg(path: string) { const f = path && this.p.app.vault.getFileByPath(path); return f ? this.p.app.vault.read(f) : ""; }
-  /** Writes one drawing a moment after the last stroke; one at a time, so nothing overtakes. */
-  private keep(ink: () => InkSurface, path: () => string, made: (path: string) => void) {
-    let wait = 0, line: Promise<unknown> = Promise.resolve();
-    return () => { window.clearTimeout(wait); wait = window.setTimeout(() => { line = line.then(async () => {
-      const now = ink().blank ? NONE : ink().svg(), f = path() ? this.p.app.vault.getFileByPath(path()) : null;
-      if (f) await this.p.app.vault.modify(f, now);
-      else if (!ink().blank) { made((await this.p.store.ink(now)).path); await this.file.save(); this.marked(); }
-    }).catch((e) => new Notice("The writing could not be saved: " + (e as Error).message, 9000)); }, 500); };
+  /** Of a note or page: what is written on it and not in the file yet, else the file. */
+  private async svg(of: object, path: () => string) { const w = this.waits.get(of), had = w?.k.waits ? w.ink.sheet : undefined, f = path() ? this.p.app.vault.getFileByPath(path()) : null; return had ?? (f ? this.p.app.vault.read(f) : ""); }
+  /** One for each drawing, whichever sheet it was made on last. It goes on when the page is closed. */
+  private waits = new Map<object, { k: Keeper; ink: InkSurface; made: (path: string) => void }>();
+  /** Writes one drawing a moment after the last stroke; one at a time, so nothing overtakes. What fails is done again. */
+  private keep(of: object, ink: () => InkSurface, path: () => string, made: (path: string) => void) {
+    return () => {
+      const had = this.waits.get(of); if (had) { had.ink = ink(); had.made = made; had.k.later(); return; }
+      const w = { ink: ink(), made, k: new Keeper(async () => {
+        if (this.waits.get(of) !== w) return; const v = this.p.app.vault, on = w.ink, now = on.sheet, f = path() ? v.getFileByPath(path()) : null;
+        if (f) await on.into(v, f); else if (now !== NONE) { const at = (await this.p.store.ink(now)).path; if (this.waits.get(of) !== w) return; w.made(at); on.saved(now); await this.file.save(); this.marked(); }
+      }, 500, this.of) }; this.waits.set(of, w); w.k.later();
+    };
   }
+  private forget(of: object) { this.waits.delete(of); }
+  /** The sheets are drawn anew from what is kept, so what waits is kept first. */
+  private flush() { for (const w of this.waits.values()) if (w.k.due) void w.k.now(); }
 
   // ---- side paper ----
   private tool: "pen" | "eraser" = "pen"; private onPaper = false;
@@ -307,30 +425,35 @@ export class Beside {
     this.icon(bar, "link", "Save as a linked page in Library", () => void this.linked(page, n));
     bar.createDiv({ cls: "bd-by-space" });
     this.icon(bar, "ellipsis", "Side paper options", (e) => {
-      const m = new Menu(), clear = (gone: boolean) => { const f = page.paper && this.p.app.vault.getFileByPath(page.paper); page.paper = ""; if (f) void this.p.store.trash(f); this.save(); if (gone) this.open.paper = false; this.draw(); };
+      const m = new Menu(), clear = (gone: boolean) => { const f = page.paper && this.p.app.vault.getFileByPath(page.paper); page.paper = ""; this.forget(page); if (f) void this.p.store.trash(f); this.save(); if (gone) this.open.paper = false; this.draw(); };
       m.addItem((i) => i.setTitle("Clear the writing").setIcon("eraser").setDisabled(!page.paper).onClick(() => new Confirm(this.p.app, "Clear this paper?", "The page, its notes and linked pages stay.", "Clear", () => clear(false)).open()));
       m.addItem((i) => i.setTitle("Remove side paper").setIcon("trash-2").onClick(() => page.paper ? new Confirm(this.p.app, "Remove this side paper?", "The page, its notes and linked pages stay.", "Remove", () => clear(true)).open() : clear(true)));
       m.showAtMouseEvent(e);
     });
     const sheet = el.createDiv({ cls: "bd-by-sheet" }).createDiv({ cls: "bd-by-ink is-paper" + (page.ruled ? " is-ruled" : "") });
-    void this.svg(page.paper).then((svg) => {
+    void this.svg(page, () => page.paper).then((svg) => {
       if (this.dead || !sheet.isConnected) return;
-      const ink: InkSurface = (this.paperInk = new InkSurface(sheet, { page: 768, start: svg, changed: this.keep(() => ink, () => page.paper, (path) => { page.paper = path; }) }));
-      ink.use(this.tool);
+      const ink: InkSurface = (this.paperInk = new InkSurface(sheet, { page: 768, start: svg, changed: this.keep(page, () => ink, () => page.paper, (path) => { page.paper = path; }) }));
+      this.paperOf = page.key; const had = this.undos.get(page.key); if (had) ink.back = had; ink.use(this.tool);
     });
   }
   /** The side paper as a notebook page of its own, with a way back. The paper here stays. */
   private async linked(page: Page, n: number) {
     const ink = this.paperInk, fine = this.p.engines.get(FINE) as any;
     if (!ink || ink.blank) { new Notice("Write something on the paper first."); return; }
+    const title = `${this.p.store.name(this.of)} · Side paper ${n}`;
+    if (this.p.newPen?.on) {
+      const k = W / 768, strokes = ink.lines.map((s) => { const q = fresh(Math.round((s.p.reduce((a, x) => a + x[2], 0) / s.p.length) * s.w * k * 100) / 100, s.t === "pencil" ? { b: 5, c: "#6b6b6b" } : { b: 1 }); for (const [x, y] of s.p) point(q, x * k, y * k, 0.5, 0); return q; });
+      await this.p.newPen.page(this.of.parent?.path ?? "", title, { ...empty(), paper: page.ruled ? "lined" : "blank", pages: [{ strokes }] }).catch((e: Error) => new Notice("The notebook could not be made: " + e.message, 8000)); return;
+    }
     if (!fine?.createNotebook) { new Notice("Notebooks could not start. Look in Settings, Base Desk."); return; }
-    const title = `${this.p.store.name(this.of)} · Side paper ${n}`, lines = ink.lines.map((s) => ({ ...s }));
+    const lines = ink.lines.map((s) => ({ ...s }));
     const mark = String([...ink.svg()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)), same = this.p.app.vault.getMarkdownFiles().find((x) => String(this.p.store.fm(x).sidePaper ?? "") === mark && backOf(this.p, x).startsWith(this.of.path));
     if (same) { new Notice("Already in Library. This is it."); await this.p.openFile(same); return; }
     const f = (await fine.createNotebook(title, { type: "single", cover: "none", coverColor: "", ruling: page.ruled ? "ruled-wide" : "blank", boardRuling: "blank", paper: "white", size: "a4", landscape: false, scroll: "vertical" }, this.of.parent && !this.of.parent.isRoot() ? this.of.parent.path : undefined, undefined, undefined, false)) as TFile | null;
     if (!f) return;
     const link = this.of.path + (this.twin ? `#page=${this.key(n)}` : "");
-    await this.p.app.fileManager.processFrontMatter(f, (fm) => { fm.beside = `[[${link}]]`; fm.sidePaper = mark; const home = this.p.store.homeOf(this.of); if (home) fm.project = this.p.store.link(home); });
+    await this.p.store.props(f, (fm) => { fm.beside = `[[${link}]]`; fm.sidePaper = mark; const home = this.p.store.homeOf(this.of); if (home) fm.project = this.p.store.link(home); });
     // Obsidian must have read the way back before the page opens.
     for (let i = 0; i < 40 && !this.p.store.fm(f).beside; i++) await sleep(75);
     await this.p.openFile(f);

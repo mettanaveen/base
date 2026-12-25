@@ -3,15 +3,19 @@ import { Asker } from "./asker";
 import { DeviceEar } from "./live";
 import { Connect, openRelated } from "./connect";
 import { Calendars, CalSettings } from "./cal";
+import { REMINDS } from "./work";
 import { openVocabulary } from "./study";
 import { drawIcons } from "./icons";
 import { moment, ItemView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf, normalizePath, setIcon, MarkdownView, debounce, Menu, View } from "obsidian";
 import { Store, readTaskSettings, today } from "./data";
 import { Recorder } from "./recorder";
 import { DeskView, VIEW, chooseRail } from "./view";
+import { keepPlaces, placeGone, placeMoved, stopGoingBack } from "./resume";
 import { tips } from "./tips";
-import { Shared } from "./shared";
+import { type Place, Shared, fit, mix, newer, said } from "./shared";
 import { rescue } from "./rescue";
+import { offer } from "./drafts";
+import { unsaved } from "./keeper";
 import { SetupSheet, SyncSheet } from "./sync";
 import { ENGINE_NAMES, EXCAL, Engines, FINE, GIT, GSYNC, TASKS } from "./engines";
 import { History } from "./history";
@@ -24,6 +28,9 @@ import type { Strip } from "./choose";
 import { awake, showLight } from "./extras";
 import { BackupSheet, CompareSheet, StorageSheet, daily } from "./bring";
 import { UpdateSheet, look, news } from "./update";
+import { watch } from "./backup";
+import { finish } from "./beside";
+import { twins } from "./twins";
 import { RecordingsSheet } from "./recordings";
 import { Column, GoTo, fileOptions } from "./column";
 import { Translate } from "./translate";
@@ -32,15 +39,22 @@ import { SelectBar } from "./select";
 import { Dictionary } from "./dictionary";
 import { Sticky } from "./sticky";
 import { Keyboard } from "./keyboard";
+import { Seek } from "./seek";
 import { NewPen } from "./newpen";
 import { PenView } from "./pen/view";
-import { AcceptTasks, PickCommand, TaskSheet, Tool, Pick, Ask } from "./modals";
+import { lost } from "./held";
+import { AcceptTasks, PickCommand, TaskSheet, Tool, Pick, Ask, Confirm } from "./modals";
 
-interface Settings { root: string; oldTasks: boolean; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; hidden: string[]; toolsOff: string[]; toolsOn: string[]; toolsOrder: string[]; strips: Record<string, Strip>; stripRight: boolean; navOff: string[]; navOn: string[]; navOrder: string[]; seen: string[]; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; newPen: boolean; oldCalc: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
+interface Settings extends Place { oldTasks: boolean; quiet: boolean; paper: boolean; oneTab: boolean; tabs: boolean; openOnStart: boolean; bar: boolean; leftBar: boolean; keyboard: boolean; home: string[]; marks: Record<string, number[]>; inked: Record<string, string>; older: Record<string, string>; hidden: string[]; toolsOff: string[]; toolsOn: string[]; toolsOrder: string[]; strips: Record<string, Strip>; stripRight: boolean; navOff: string[]; navOn: string[]; navOrder: string[]; seen: string[]; margins: string[]; sidePaper: { left: boolean; below: boolean; wide: number; tall: number }; dress: number; foot: boolean; grayPages: boolean; newPen: boolean; weekly: boolean; oldCalc: boolean; tools: string[]; dressed: boolean; ai: AISettings; cal: CalSettings }
 /** Whether this device is signed in to Google Calendar through TaskNotes. */
 const GOOGLE = "base-desk-google-cal";
-const DEFAULTS: Settings = { root: "Base", oldTasks: false, quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, hidden: [], toolsOff: [], toolsOn: [], toolsOrder: [], strips: {}, stripRight: false, navOff: [], navOn: [], navOrder: [], seen: [], margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false, newPen: false, oldCalc: false,
-  tools: ["notebook", "board", "record", "import", "web", "ai"], dressed: false, ai: AI_DEFAULTS, cal: { apple: null, links: [] } };
+const DEFAULTS: Settings = { root: "Base", oldTasks: false, quiet: true, paper: true, oneTab: true, tabs: false, openOnStart: true, bar: true, leftBar: true, keyboard: true, home: [], marks: {}, inked: {}, older: {}, hidden: [], toolsOff: [], toolsOn: [], toolsOrder: [], strips: {}, stripRight: false, navOff: [], navOn: [], navOrder: [], seen: [], margins: [], sidePaper: { left: false, below: false, wide: 0.48, tall: 0.42 }, dress: 0, foot: true, grayPages: false, newPen: false, weekly: true, oldCalc: false,
+  tools: ["notebook", "board", "record", "import", "web", "ai"], dressed: false, ai: AI_DEFAULTS, cal: { apple: null, links: [], remind: 0 } };
+
+/** The settings as this device knew them last, for when data.json is reset or cut in half. */
+const KNOWN = "base-desk-settings";
+/** All settings, with the parts that are missing. */
+const whole = (x: Record<string, any>): Settings => { const d = structuredClone(DEFAULTS) as any, s = { ...d, ...fit(x, d) }; for (const k of ["ai", "cal", "sidePaper"]) s[k] = { ...d[k], ...fit(s[k], d[k]) }; if (!s.root.trim() || s.root === "/") s.root = d.root; if (typeof s.chosen?.at !== "number" || typeof s.chosen.to !== "string") delete s.chosen; return s; };
 
 const AI_NOTE = (root: string) => `# How an AI writes here
 
@@ -89,9 +103,9 @@ export default class BaseDesk extends Plugin {
   private waiting: { kind: "notebook" | "board"; to: TFile; until: number } | null = null;
 
   async onload() {
+    (globalThis as any).bdPlainPaste = Platform.isIosApp;
     drawIcons();
-    const saved = (await this.loadData()) ?? {};
-    this.settings = { ...DEFAULTS, ...saved, ai: { ...structuredClone(AI_DEFAULTS), ...saved.ai } };
+    await this.begin();
     this.engines = new Engines(this.app);
     await this.engines.start(FINE);
     await this.engines.start(EXCAL);
@@ -101,7 +115,7 @@ export default class BaseDesk extends Plugin {
     await readTaskSettings(this.app); this.work = new Work(this);
     // TaskNotes only runs where it is still wanted: as the earlier tasks, or for its Google sign-in.
     if (await this.engines.wanted(TASKS) && (this.settings.oldTasks || this.app.loadLocalStorage(GOOGLE) !== "off")) await this.engines.start(TASKS, this.taskStart = { tasksFolder: this.settings.root + "/Tasks", archiveFolder: this.settings.root + "/Tasks/Archive", showReleaseNotesOnUpdate: false, enableMdbaseSpec: false, commandFileMapping: views5 }); else this.taskStart = { tasksFolder: this.settings.root + "/Tasks", archiveFolder: this.settings.root + "/Tasks/Archive", showReleaseNotesOnUpdate: false, enableMdbaseSpec: false, commandFileMapping: views5 };
-    for (const id of [GIT, GSYNC]) if (await this.engines.wanted(id)) await this.engines.start(id);
+    for (const id of [GIT, GSYNC]) if ((await this.engines.wanted(id)) || (id === GIT && (this.app as any).plugins.enabledPlugins?.has(GIT))) await this.engines.start(id);
     this.store = new Store(this.app, () => this.settings.root);
     this.cal = new Calendars(this);
     this.history = new History(this.app, this.store, this.deviceId());
@@ -120,6 +134,7 @@ export default class BaseDesk extends Plugin {
     this.dictionary = new Dictionary(this.app, this);
     this.translate = new Translate(this);
     this.newPen = new NewPen(this);
+    this.seek = new Seek(this); this.seek.changed = () => this.eachDesk((v) => v.readMore()); this.registerDomEvent(document, "pointerdown", (e) => { if (e.pointerType === "pen") this.seek.wrote(); }, { capture: true, passive: true }); this.registerDomEvent(document, "pointermove", (e) => { if (e.pointerType === "pen" && e.buttons) this.seek.wrote(); }, { capture: true, passive: true });
     this.column = new Column(this);
     this.keyboard = new Keyboard(this);
     this.webWin = new Web(this);
@@ -140,7 +155,7 @@ export default class BaseDesk extends Plugin {
     // obsidian://base-desk?text=… lets Shortcuts and Siri drop words in the Inbox. It can only add.
     this.registerObsidianProtocolHandler("base-desk", (q) => {
       const text = String(q.text ?? "").trim();
-      if (text) void this.store.thought(text, null).then(() => new Notice("Kept in Inbox.")); else void this.openDesk().then(() => this.eachDesk((v) => v.memo()));
+      if (text) void this.store.thought(text, null).then(() => new Notice("Kept in Inbox."), (e) => new Notice(`This could not be kept in Inbox: ${(e as Error).message}\n\n${text}`, 0)); else void this.openDesk().then(() => this.eachDesk((v) => v.memo()));
     });
     this.addCommand({ id: "ask", name: "Ask AI", callback: () => void this.openChat() });
     this.addCommand({ id: "dictionary", name: "Look up a word", callback: () => void this.dictionary.show(this.select.words()) });
@@ -154,16 +169,18 @@ export default class BaseDesk extends Plugin {
     this.registerEvent(this.app.workspace.on("resize", rooms)); this.registerEvent(this.app.workspace.on("editor-change", rooms));
 
     this.app.workspace.onLayoutReady(() => {
-      window.setTimeout(() => daily(this, true), 60000);
+      const root = this.store.root(); if (root !== this.settings.root || this.owed) void this.set({ root }, false); // the folder that is there has other capitals
+      window.setTimeout(() => daily(this, true), 60000); watch(this); void Promise.race([finish(this.app), sleep(10000)]).then(() => { if (!this.gone) twins(this); });
       // Registered late: at start-up Obsidian reports every old file as created.
       this.registerEvent(this.app.vault.on("create", (f) => { if (f instanceof TFile) { void this.arrived(f); void this.history.created(f); } }));
       this.registerEvent(this.app.vault.on("modify", (f) => { if (f instanceof TFile) void this.history.changed(f); }));
-      this.registerEvent(this.app.vault.on("rename", (f, from) => { if (f instanceof TFile) { void this.history.moved(f, from); void this.followed(f.path, from); } if (this.settings.hidden.includes(from)) void this.set({ hidden: this.settings.hidden.map((d) => d === from ? f.path : d) }, false); }));
+      this.registerEvent(this.app.vault.on("delete", (f) => { placeGone(this.app, f.path); void this.seek.moved(f.path); this.store.went(); })); this.register(stopGoingBack); this.registerInterval(window.setInterval(() => keepPlaces(this.app), 1000)); this.store.onBin = () => { if (!this.gone) this.eachDesk((v) => v.refresh()); };
+      this.registerEvent(this.app.vault.on("rename", (f, from) => { if (f instanceof TFile) { placeMoved(this.app, from, f.path); void this.seek.moved(from, f.path); this.connect.moved(from, f.path); void this.history.moved(f, from); void this.followed(f.path, from); this.store.followed(f, from); } if (this.settings.hidden.includes(from)) void this.set({ hidden: this.settings.hidden.map((d) => d === from ? f.path : d) }, false); }));
       this.registerEvent(this.app.workspace.on("file-open", (f) => { if (f && this.store.kind(f)) { this.last = f.path; void this.history.say("opened", f); } }));
       // The metadata cache may still be filling just after start.
       window.setTimeout(() => this.registerInterval(this.cal.start()), 6000);
       this.registerEvent(this.app.metadataCache.on("changed", () => { this.work.touch(); this.cal.touch(); })); window.setTimeout(() => this.hush(), 3000);
-      window.setTimeout(() => { if (!this.gone && this.engines.isOurs(TASKS)) this.app.saveLocalStorage(GOOGLE, this.cal.google.on ? "on" : "off"); }, 25000); this.registerEvent(this.app.vault.on("delete", () => this.cal.touch())); this.registerEvent(this.app.vault.on("rename", () => this.cal.touch()));
+      window.setTimeout(() => { if (!this.gone && this.engines.isOurs(TASKS)) this.app.saveLocalStorage(GOOGLE, this.cal.google.on ? "on" : "off"); }, 25000); this.registerEvent(this.app.vault.on("delete", (f) => { this.cal.touch(); lost(f); })); this.registerEvent(this.app.vault.on("rename", () => this.cal.touch()));
       window.setTimeout(() => void this.history.start().catch((e) => console.error("Base Desk: history", e)), 1500);
       this.registerDomEvent(document, "visibilitychange", () => { if (document.hidden) void this.history.flush(); else void this.history.load(); });
       this.registerEvent(this.app.workspace.on("quit", (tasks) => tasks.add(() => this.history.flush())));
@@ -183,6 +200,7 @@ export default class BaseDesk extends Plugin {
       window.setTimeout(() => void this.shared.load(), 5000); this.registerEvent(this.app.vault.on("create", heard)); this.registerEvent(this.app.vault.on("modify", heard)); this.register(() => this.shared.stop());
       this.registerDomEvent(document, "visibilitychange", () => { if (document.hidden) this.shared.note(0); else others(); });
       this.registerInterval(window.setInterval(() => this.shared.note(0), 120000)); // where you are reading
+      window.setTimeout(() => { if (!this.gone) void offer(this).catch((e) => console.error("Base Desk: drafts", e)); }, 4000);
       for (const ms of [6000, 100000]) window.setTimeout(() => { if (!this.gone) void rescue(this).catch((e) => console.error("Base Desk: rescue", e)); }, ms);
       this.registerEvent((this.app.workspace as any).on("base-desk:signed-out", () => { const n = new Notice("Google signed this device out, so nothing is synced. ", 0); n.messageEl.createEl("button", { cls: "bd-notice-button", text: "Put it right" }).onclick = () => { n.hide(); new SyncSheet(this).open(); }; }));
       window.setTimeout(() => void look(this), 20000); this.registerDomEvent(document, "visibilitychange", () => { if (!document.hidden) void look(this); });
@@ -275,12 +293,14 @@ export default class BaseDesk extends Plugin {
   }
 
   async trash(files: TFile[]) {
-    const names = files.map((f) => this.store.name(f));
+    const names = files.map((f) => this.store.name(f)), at = files.map((f) => f.path), before = new Set((await this.store.trashed()).map((t) => t.dir));
     for (const f of files) { await this.history.say("removed", f); await this.store.trash(f); }
+    // What these became in Trash: something else may go there before Undo is pressed.
+    const made = (await this.store.trashed()).filter((t) => !before.has(t.dir) && t.paths.some((p) => at.includes(p)));
     const n = new Notice(files.length === 1 ? `"${names[0]}" is in Trash. ` : `${files.length} things are in Trash. `, 7000);
     n.messageEl.createEl("button", { cls: "bd-notice-button", text: "Undo" }).onclick = () => {
       n.hide();
-      void (async () => { for (const t of (await this.store.trashed()).slice(0, files.length)) await this.putBack(t); })().catch((e) => new Notice((e as Error).message));
+      void (async () => { for (const t of made) await this.putBack(t); })().catch((e) => new Notice((e as Error).message));
     };
     this.eachDesk((v) => v.refresh());
   }
@@ -295,13 +315,13 @@ export default class BaseDesk extends Plugin {
   async acceptTasks(text: string, project: TFile | null, from: TFile | null) {
     const rows = [...text.matchAll(/^\s*[-*]\s+(?:\[ \]|☐)\s+(.*\S)/gm)].map((m) => m[1]);
     if (!rows.length) { new Notice("There are no checkboxes in that."); return; }
-    new AcceptTasks(this.app, rows, (keep) => void (async () => {
-      for (const r of keep) {
+    new AcceptTasks(this.app, rows, async (keep, steps) => {
+      for (const [i, r] of keep) {
         const day = r.match(/\b\d{4}-\d\d-\d\d\b/)?.[0] ?? null;
-        await this.store.task(r.replace(/\s*\(?\b\d{4}-\d\d-\d\d\b\)?/, ""), day, project, from ? { from } : {});
+        await steps.once("task " + i, r, () => this.store.task(r.replace(/\s*\(?\b\d{4}-\d\d-\d\d\b\)?/, ""), day, project, from ? { from } : {}));
       }
       if (keep.length) new Notice(keep.length === 1 ? "Added 1 task." : `Added ${keep.length} tasks.`);
-    })().catch((e) => new Notice((e as Error).message))).open();
+    }).open();
   }
 
   // ---- small windows over the page: AI, translate, web, dictionary ----
@@ -359,7 +379,7 @@ export default class BaseDesk extends Plugin {
   addToNote(text: string, source = "") {
     const files = this.app.vault.getMarkdownFiles().filter((f) => !this.store.hid(f.path) && ["note", "thought", "project", "meeting"].includes(this.store.kind(f) ?? "")).sort((a, b) => b.stat.mtime - a.stat.mtime);
     if (!files.length) { new Notice("There are no notes yet."); return; }
-    new PickFile(this, files, "Add to which note?", (f) => void this.app.vault.process(f, (t) => t.replace(/\s*$/, "\n\n") + text.trim() + (source ? "\n\n" + source : "") + "\n").then(() => new Notice(`Added to ${this.store.name(f)}.`))).open();
+    new PickFile(this, files, "Add to which note?", (f) => void this.store.change(f, (t) => t.replace(/\s*$/, "\n\n") + text.trim() + (source ? "\n\n" + source : "") + "\n").then(() => new Notice(`Added to ${this.store.name(f)}.`), (e: Error) => new Notice(`Not added: ${e.message}`, 9000))).open();
   }
   search(q: string) { this.web("https://www.google.com/search?q=" + encodeURIComponent(q)); }
   /** @param part a tab of our own settings */
@@ -392,7 +412,7 @@ export default class BaseDesk extends Plugin {
     for (const [c, n, i] of [["excalidraw-open", "Open a drawing", "folder-open"], ["convert-to-excalidraw", "Note to drawing", "replace"], ["import-svg", "Import SVG", "file-image"], ["insert-lucide-icon", "Insert icon", "smile"],
       ["visual-resources", "Shape libraries", "library"], ["scriptengine-store", "Drawing scripts", "wand-sparkles"], ["thinking-frameworks-new-drawing", "Thinking frameworks", "network"]]) add(EXCAL + ":" + c, n, i, "Drawing");
     const own = (id: string, name: string, icon: string, run: () => void) => out.push({ id, name, icon, group: "Tasks", run }), choose = (hint: string, act: (f: TFile) => void) => { const all = this.store.tasks().filter((t) => !t.done && t.line === null).map((t) => t.file); if (all.length) new Pick(this.app, all, (f) => this.store.name(f), hint, act).open(); else new Notice("No open tasks."); };
-    own("task-new", "New task", "circle-plus", () => new Ask(this.app, "New task", "What is it?", "Make", (n) => void this.store.task(n, today(), null).then(async (f) => { await sleep(300); new TaskSheet(this, f).open(); }).catch((e: Error) => new Notice(e.message))).open());
+    own("task-new", "New task", "circle-plus", () => new Ask(this.app, "New task", "What is it?", "Make", async (n) => { const f = await this.store.task(n, today(), null); return async () => { await sleep(300); new TaskSheet(this, f).open(); }; }).open());
     own("all-tasks", "All tasks", "list-checks", desk((v) => v.go("tasks"))); own("focus", "Focus timer", "timer", () => this.work.focus()); own("time-log", "Time log", "chart-no-axes-column", () => new TimeSheet(this).open());
     own("track", "Track time", "play", () => choose("Start the timer on which task?", (f) => void this.work.start(f).then(() => new Notice("Timer started.")))); if (this.work.running().length) own("track-stop", "Stop the timer", "square", () => { for (const t of this.work.running()) void this.work.stop(t.file).then(() => new Notice("Timer stopped.")); });
     own("overdue", "Move overdue to today", "calendar-arrow-down", () => void this.work.overdue()); own("tasks-ics", "All tasks to a calendar file", "calendar-plus", () => void this.work.export().catch((e: Error) => new Notice(e.message)));
@@ -411,7 +431,7 @@ export default class BaseDesk extends Plugin {
       { id: "related", name: "Related pages", icon: "bd-related", group: "Look things up", run: () => { const f = this.app.workspace.getActiveFile(); if (f && this.connect.fits(f)) void openRelated(this, f); else new Notice("Open a page first."); } },
       { id: "vocabulary", name: "Vocabulary", icon: "book-plus", group: "Look things up", run: () => void openVocabulary(this) },
       { id: "compare", name: "Compare two files", icon: "columns-2", group: "Look things up", run: () => new CompareSheet(this).open() },
-      { id: "backup", name: "Encrypted backup", icon: "lock", group: "Keep safe", run: () => new BackupSheet(this).open() }, { id: "update", name: "Update Base Desk", icon: "download", group: "Keep safe", run: () => new UpdateSheet(this).open() }, { id: "storage", name: "Storage and clean-up", icon: "hard-drive", group: "Keep safe", run: () => new StorageSheet(this).open() });
+      { id: "backup", name: "Backup", icon: "lock", group: "Keep safe", run: () => new BackupSheet(this).open() }, { id: "update", name: "Update Base Desk", icon: "download", group: "Keep safe", run: () => new UpdateSheet(this).open() }, { id: "storage", name: "Storage and clean-up", icon: "hard-drive", group: "Keep safe", run: () => new StorageSheet(this).open() });
     out.push({ id: "commands", name: "Every command", icon: "list", group: "Obsidian", run: () => new PickCommand(this).open() });
     out.push({ id: "files", name: "Files", icon: "folder-tree", group: "Obsidian", run: () => this.app.workspace.leftSplit.toggle() },
       { id: "links", name: "Links", icon: "link", group: "Obsidian", run: () => this.app.workspace.rightSplit.toggle() });
@@ -460,7 +480,7 @@ export default class BaseDesk extends Plugin {
       (f) => void this.store.linkNote(f, note).then(() => new Notice(`Linked to "${by.get(f.path)!.title}".`))).open();
   }
   /** Make a task about this page. */
-  taskFor(note: TFile) { new Ask(this.app, "New task about this page", "What needs doing?", "Add", (n) => void this.store.task(n, null, this.store.homeOf(note), { from: note }).then(() => new Notice("Added, with a link to this page."))).open(); }
+  taskFor(note: TFile) { new Ask(this.app, "New task about this page", "What needs doing?", "Add", (n) => this.store.task(n, null, this.store.homeOf(note), { from: note }).then(() => { new Notice("Added, with a link to this page."); }), "", false, { at: note }).open(); }
   keyboard!: Keyboard;
   private calc: any = null;
   /** Our calculator, over whatever page is open. The earlier one stays for who wants it. */
@@ -495,10 +515,61 @@ export default class BaseDesk extends Plugin {
     const left = win.getBoundingClientRect().left; if (left < tools.right && window.innerWidth > 600) win.style.left = parseFloat(win.style.left || "0") + tools.right + 10 - left + "px";
   }
 
+  // ---- the settings, which another device may change too ----
+
+  /** data.json as it was last read or written here. */
+  private disk?: string; private owed = false; private turns?: Promise<unknown>;
+  private turn<T>(go: () => Promise<T>): Promise<T> { const p = (this.turns ?? Promise.resolve()).then(go); this.turns = p.catch(() => {}); return p; }
+  /** data.json. cut: it is there, but not whole; the sync may still be writing it, so it gets a moment. */
+  private async stored(): Promise<{ all: Record<string, any> | null; cut?: string }> {
+    const fs = this.app.vault.adapter, at = (this.manifest?.dir ?? this.app.vault.configDir + "/plugins/base-desk") + "/data.json"; let cut = "";
+    for (let n = 0; n < 2; n++) { if (n) await sleep(500); try { if (!(await fs.exists(at))) return { all: null }; cut = await fs.read(at); } catch { continue; } const all = said(cut); if (all) return { all }; } return { all: null, cut };
+  }
+  /** The settings to write. One that is as it comes with the Desk, and that no file named so far, is left out: a new device that could not read data.json must not tell the others that everything is reset. */
+  private told(): Record<string, any> {
+    const s = this.settings as any, had = JSON.parse(this.disk ?? "null") ?? s, keep = (x: any, h: any, d: any) => Object.fromEntries(Object.entries(x).filter(([k, v]) => (h && typeof h === "object" && k in h) || JSON.stringify(v) !== JSON.stringify(d[k])));
+    const out = keep(s, had, DEFAULTS); for (const k of ["ai", "cal", "sidePaper"]) if (k in out) out[k] = keep(s[k], had[k], (DEFAULTS as any)[k]); return out;
+  }
+  private known() { try { this.app.saveLocalStorage(KNOWN, this.told()); } catch { /* full: data.json has it */ } }
+  /** At the start. Settings that are reset, older or damaged do not move the folder: what this device knew counts then. */
+  private async begin() {
+    const { all, cut } = await this.stored(), k = this.app.loadLocalStorage(KNOWN), had = k && typeof k === "object" && !Array.isArray(k) ? whole(k) : null;
+    const s = (this.settings = whole(all ?? (cut !== undefined ? had : null) ?? {})); this.disk = JSON.stringify(all ?? (had ? k : cut !== undefined ? {} : s));
+    if (had) { const from = s.root; if (newer(s, had, DEFAULTS.root) && !newer(had, s, DEFAULTS.root)) { s.root = had.root; if (had.chosen) s.chosen = had.chosen; else delete s.chosen; this.stays(from); } else if (s.root.toLowerCase() !== had.root.toLowerCase()) this.moved(); s.inked = { ...had.inked, ...s.inked }; s.older = { ...had.older, ...s.older }; this.owed = !all || from !== s.root; }
+    else if (!all || (s.root === DEFAULTS.root && !s.chosen && !(await this.app.vault.adapter.exists(s.root)))) { const r = all ? "" : /^\s*\{\s*"root"\s*:\s*("(?:[^"\\]|\\.)+")/.exec(cut ?? "")?.[1], to = r ? JSON.parse(r) as string : await this.found(); if (to && to !== s.root) { s.root = to; this.moved(); } }
+    this.known();
+  }
+  /** Nothing says which folder was chosen: the only one with our note in it. */
+  private async found() { const fs = this.app.vault.adapter, l: string[] = []; try { for (const d of (await fs.list("/")).folders) if (await fs.exists(d + "/How AI writes here.md")) l.push(d); } catch { return ""; } return l.length === 1 ? l[0] : ""; }
+  private moved() { new Notice(`Base Desk now uses the folder "${this.settings.root}".`, 9000); }
+  private stays(not: string) { new Notice(`The settings now name the folder "${not}", as if they were reset. Base Desk still uses "${this.settings.root}".`, 9000); }
+  /** Takes over what another device wrote in data.json. What was changed here since then stays. Bookmarks and hidden folders come through Shared alone. */
+  private async take(mine = false): Promise<"" | "new" | "folder"> {
+    const { all } = await this.stored(), text = JSON.stringify(all); if (!all || text === this.disk) return "";
+    const s = this.settings as any, base = JSON.parse(this.disk ?? JSON.stringify(s)), t = fit(all, DEFAULTS) as any, there = whole("root" in all ? all : { ...all, root: s.root, chosen: s.chosen }), from = s.root; this.disk = text;
+    for (const k of Object.keys(t)) {
+      if (["root", "chosen", "marks", "margins", "hidden"].includes(k)) continue; const like = (DEFAULTS as any)[k], came = ["ai", "cal", "sidePaper"].includes(k) ? fit(t[k], like) : t[k], was = like && typeof like === "object" && !Array.isArray(like) ? { ...like, ...base[k] } : base[k] ?? like, now = k === "strips" && JSON.stringify(s[k]) === JSON.stringify(was) ? came : mix(was, s[k], came); if (now === s[k]) continue;
+      if (["ai", "sidePaper"].includes(k)) Object.assign(s[k], now); else s[k] = now; // the screens hold on to these two
+    }
+    if (newer(s, there, DEFAULTS.root)) { s.root = there.root; if (there.chosen) s.chosen = there.chosen; else delete s.chosen; this.moved(); return "folder"; }
+    if (from.toLowerCase() === there.root.toLowerCase()) { if (there.chosen && there.chosen.to === there.root && !(s.chosen?.at >= there.chosen.at)) s.chosen = { ...there.chosen, to: s.root }; } else { this.owed = true; if (!mine) this.stays(there.root); }
+    if (!("root" in all)) { const o = this.told(); if (Object.keys(o).some((k) => !(k in all))) this.owed = true; } // from a new device that knew nothing: the file gets the rest again
+    return "new";
+  }
+  /** Writes them. This device remembers them first: writing can fail. */
+  private async put() { this.known(); const out = this.told(), now = JSON.stringify(out); await this.saveData(out); this.disk = now; this.owed = false; }
+  private folder() { void this.shared?.load(); void this.history?.load(); }
+  /** Obsidian calls this when a sync or another program changed data.json. */
+  async onExternalSettingsChange() {
+    const came = await this.turn(async () => { const c = await this.take(); if (c && this.owed) await this.put(); else if (c) this.known(); return c; }); if (!came || this.gone) return;
+    if (came === "folder") this.folder(); this.column?.again(); void this.keyboard?.refresh(); this.look(); this.eachDesk((v) => v.refresh());
+  }
   async set(change: Partial<Settings>, draw = true) {
-    Object.assign(this.settings, change);
-    await this.saveData(this.settings);
-    if (change.marks || change.margins || change.hidden) this.shared?.note();
+    const s = this.settings, to = change.root, had = s.chosen; this.disk ??= JSON.stringify(s);
+    if (to !== undefined && to !== s.root) { if (to.toLowerCase() !== s.root.toLowerCase()) change = { ...change, chosen: { to, at: Math.max(Date.now(), (had?.at ?? 0) + 1) } }; else if (had) change = { ...change, chosen: { to, at: had.at } }; }
+    Object.assign(s, change); if (change.marks || change.margins || change.hidden) this.shared?.note(); this.known();
+    const came = await this.turn(async () => { const c = await this.take(to !== undefined); await this.put(); return c; });
+    if (came === "folder" || (to !== undefined && to !== "" && change.chosen)) this.folder(); if (came) { this.column?.again(); draw = true; }
     if (!draw) return;
     if (change.quiet) this.fold();
     this.look();
@@ -510,7 +581,7 @@ export default class BaseDesk extends Plugin {
     for (const d of [this.app.workspace.leftSplit, this.app.workspace.rightSplit] as any[]) { if (d?.isPinned) d.setPinned?.(false); d?.collapse(); }
   }
 
-  column!: Column; newPen!: NewPen;
+  column!: Column; newPen!: NewPen; seek!: Seek;
   goToPage(at: number, of: number, go: (n: number) => void) { new GoTo(this, { at, of, go }, []).open(); }
   fileMenu(v: View, f: TFile) { const m = new Menu(), at = v.containerEl.getBoundingClientRect(); fileOptions(this, m, v, f, v.leaf); m.showAtPosition({ x: at.left + 60, y: at.top + 60 }); }
   private sideBar: HTMLElement | null = null;
@@ -570,6 +641,8 @@ export default class BaseDesk extends Plugin {
 
   async openDesk() {
     const ws = this.app.workspace;
+    keepPlaces(this.app);
+    this.eachDesk((v) => v.refresh());
     // The Desk fills the screen; a page left at the side would stand without its tools.
     if (this.settings.quiet && !this.settings.tabs) { const all = this.rootLeaves(), first = all[0]?.parent; for (const l of all) if (l.parent !== first) l.detach(); }
     let leaf = ws.getLeavesOfType(VIEW)[0];
@@ -595,7 +668,7 @@ export default class BaseDesk extends Plugin {
     for (const f of this.app.vault.getMarkdownFiles()) if (this.store.kept(f.path)) {
       const fm = this.store.fm(f); for (const k of ["of", "beside", "book"]) { const l = links(fm[k]); if (l === from || (l === base && (this.settings.inked[from] === f.path || this.store.resolve(l, f.path)?.path === to))) mine.push([f, k]); }
     }
-    const put = async () => { if (!this.app.vault.getFileByPath(to)) return; for (const [f, k] of mine) if (this.app.vault.getFileByPath(f.path) === f && links(this.store.fm(f)[k]) !== to) await this.app.fileManager.processFrontMatter(f, (m) => { m[k] = String(m[k] ?? "[[]]").replace(/^\[\[[^\]|#]*/, () => "[[" + to); }); };
+    const put = async () => { if (!this.app.vault.getFileByPath(to)) return; for (const [f, k] of mine) if (this.app.vault.getFileByPath(f.path) === f && links(this.store.fm(f)[k]) !== to) await this.store.props(f, (m) => { m[k] = String(m[k] ?? "[[]]").replace(/^\[\[[^\]|#]*/, () => "[[" + to); }); };
     await put();
     // Obsidian shortens links a moment later. Two books can have the same name, so the whole path is put back.
     if (mine.length) window.setTimeout(() => void put().catch((e) => console.error("Base Desk: link to the book", e)), 1500);
@@ -636,15 +709,15 @@ export default class BaseDesk extends Plugin {
   private async tuckIn() {
     for (const [pdf, to] of Object.entries(this.settings.inked)) {
       const f = this.app.vault.getFileByPath(to); if (!f || !this.app.vault.getFileByPath(pdf)) continue;
-      if (!this.store.fm(f).book) await this.app.fileManager.processFrontMatter(f, (fm) => { fm.book = `[[${pdf}]]`; }); // so other devices know it too
+      if (!this.store.fm(f).book) await this.store.props(f, (fm) => { fm.book = `[[${pdf}]]`; }); // so other devices know it too
       if (this.store.kept(to)) continue;
       const own = this.store.ownDir(f); if (!own) continue;
-      await this.store.folder(this.store.keptDir()); let at = `${this.store.keptDir()}/${own.name}`; for (let n = 2; this.app.vault.getAbstractFileByPath(at); n++) at = `${this.store.keptDir()}/${own.name} ${n}`;
+      await this.store.folder(this.store.keptDir()); let at = `${this.store.keptDir()}/${own.name}`; for (let n = 2; this.store.taken(at); n++) at = `${this.store.keptDir()}/${own.name} ${n}`;
       await this.app.fileManager.renameFile(own, at);
     }
   }
   async openFile(file: TFile, edit = false) {
-    if (file.extension === "pdf") file = this.store.twinOf(file) ?? file;
+    if (file.extension === "pdf") file = (await this.newPen.pick(file)) ?? file;
     const ws = this.app.workspace;
     const leaves = this.rootLeaves();
     const open = leaves.find((l) => this.pathOf(l) === file.path);
@@ -670,18 +743,19 @@ export default class BaseDesk extends Plugin {
 
   /** What was made here and left without a mark goes to Trash, so a tap by mistake leaves nothing behind. */
   async dropBlank(f: TFile, quiet = false) {
-    const KEY = "base-desk-fresh", list = () => (this.app.loadLocalStorage(KEY) as string[] | null) ?? [], s = this.store, done = () => this.app.saveLocalStorage(KEY, list().filter((x) => x !== f.path));
+    const KEY = "base-desk-fresh", list = () => (this.app.loadLocalStorage(KEY) as string[] | null) ?? [], s = this.store, done = () => this.app.saveLocalStorage(KEY, list().filter((x) => x !== f.path)), late = () => unsaved(f) && !!this.app.vault.getFileByPath(f.path); // what was written in it is not in the file yet
     if (list().includes(f.path) && !quiet && this.watched.has(f.path)) return;
     this.watched.add(f.path); this.app.saveLocalStorage(KEY, [...new Set([...list(), f.path])].slice(-30)); // looked at again after Obsidian was closed
     try {
       for (let i = 0; i < 40 && !s.isShown(f); i++) await sleep(150);
       for (;;) {
-        while (s.isShown(f) || this.recorder.file === f && this.recorder.active) { await sleep(1500); if (this.gone) return; }
+        while (s.isShown(f) || late() || this.recorder.file === f && this.recorder.active) { await sleep(1500); if (this.gone) return; }
         await sleep(2500); if (this.gone) return; // the editors save as they close
-        if (!s.isShown(f)) break;
+        if (!s.isShown(f) && !late()) break;
       }
       const now = this.app.vault.getFileByPath(f.path); if (!now || !(await s.isBlank(now)) || s.pointed(now)) { done(); return; }
-      if (s.kind(now) === "meeting" && moment(s.dayOf(now) + " " + (/^\d\d:\d\d/.exec(String(s.fm(now).time ?? ""))?.[0] ?? "00:00")).isAfter(moment())) { done(); return; } // planned for later
+      const at = /^\d\d:\d\d/.exec(String(s.fm(now).time ?? ""))?.[0], on = moment(s.dayOf(now) + (at ? " " + at : "")); // without a time the whole day counts
+      if (s.kind(now) === "meeting" && (s.name(now) !== "Meeting" || (at ? on.isAfter(moment()) : !on.isBefore(moment(), "day")))) { done(); return; } // named, or planned for later
       if (s.isShown(now)) return;
       for (const p of s.all("project")) await s.detach(p, now);
       done(); const pdf = Object.entries(this.settings.inked).find(([, t]) => t === now.path)?.[0];
@@ -765,7 +839,7 @@ class DeskSettings extends PluginSettingTab {
     new Setting(el).setName("AI commands").setDesc("One per line: name, colon, what to send.")
       .addTextArea((t) => {
         t.inputEl.rows = 6; t.setValue(ai.commands.map((c) => `${c.name}: ${c.prompt}`).join("\n"));
-        t.inputEl.onblur = () => { ai.commands = t.getValue().split("\n").map((l) => l.match(/^\s*([^:]{1,30}):\s*(\S.*)$/)).filter((m): m is RegExpMatchArray => !!m).map((m) => ({ name: m[1].trim(), prompt: m[2].trim() })); void p.set({}); };
+        t.inputEl.onblur = () => { ai.commands = t.getValue().split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const m = /^([^:]{1,30}):\s*(\S.*)$/.exec(l); return m ? { name: m[1].trim(), prompt: m[2] } : { name: l.slice(0, 30), prompt: l }; }); /* a line without a colon is kept, not dropped */ void p.set({}); };
       });
 
     }
@@ -798,19 +872,20 @@ class DeskSettings extends PluginSettingTab {
         for (const x of ap.cals) new Setting(el).setName(x.name).setDesc(x.url === ap.into ? "Your tasks and meetings go here." : "").addToggle((t) => t.setValue(!ap.hidden.includes(x.url)).onChange((v) => { void c.apple({ hidden: v ? ap.hidden.filter((h) => h !== x.url) : [...ap.hidden, x.url] }); }));
         new Setting(el).setName("Put tasks and meetings in").addDropdown((d) => { for (const x of ap.cals.filter((y) => y.write)) d.addOption(x.url, x.name); d.setValue(ap.into).onChange((v) => { void c.apple({ into: v }).then(again, fail); }); });
       }
-      new Setting(el).setName("Google Calendar").setHeading().setDesc("Two ways. The private link only shows Google's events here. Signing in also puts your tasks and meetings there.");
+      new Setting(el).setName("Google Calendar").setHeading().setDesc("Two ways. The private link only shows Google's events here. Signing in also puts your tasks and meetings there, without reminders.");
       const g = c.google;
       if (g.there) new Setting(el).setName(g.on ? "Signed in" : "Sign in with Google").setDesc(g.on ? g.cals().map((x) => x.summary).join(", ") : "The sign-in comes with TaskNotes and runs through its server, calendar.tasknotes.dev.").addButton((b) => b.setButtonText(g.on ? "Sign out" : "Sign in").onClick(() => {
         if (g.on) { void g.out().then(again, fail); return; } b.setDisabled(true);
-        void g.sign(() => new Promise((done) => { let had = false; const m = new Ask(this.app, "Code from Google", "Paste the code here", "Continue", (v) => { had = true; done(v); }); const shut = m.onClose.bind(m); m.onClose = () => { shut(); window.setTimeout(() => { if (!had) done(null); }, 50); }; m.open(); })).then(() => c.pull()).then(again, fail);
+        void g.sign(() => new Promise((done) => { let had = false; const m = new Ask(this.app, "Code from Google", "Paste the code here", "Continue", (v) => { had = true; done(v); }, "", false, null); const shut = m.onClose.bind(m); m.onClose = () => { shut(); window.setTimeout(() => { if (!had) done(null); }, 50); }; m.open(); })).then(() => c.pull()).then(again, fail);
       }));
       else new Setting(el).setName("Sign in with Google").setDesc("The sign-in comes with TaskNotes and runs through its server, calendar.tasknotes.dev.").addButton((b) => b.setButtonText("Get ready").onClick(() => { b.setDisabled(true); p.app.saveLocalStorage(GOOGLE, "on"); void p.taskNotes(true).then(() => this.display()); }));
       let link = "";
       new Setting(el).setName("Calendar by link").setDesc("Google: Settings of the calendar, Integrate calendar, Secret address in iCal format. Apple and Outlook share links work too. Shown here only.").addText((t) => { t.setPlaceholder("https:// or webcal://").onChange((v) => { link = v; }); }).addButton((b) => b.setButtonText("Add").onClick(() => { void c.addLink(link).then((n) => { new Notice(`${n} is shown in your calendar.`); again(); }, fail); }));
       for (const l of p.settings.cal.links) new Setting(el).setName(l.name).setDesc(new URL(l.url).hostname).addButton((b) => b.setButtonText("Remove").onClick(() => { void c.dropLink(l.url).then(again, fail); }));
+      new Setting(el).setName("Remind before events and meetings").setDesc("For new ones with a time. Also goes to Apple Calendar as an alarm.").addDropdown((d) => { for (const n of REMINDS) d.addOption(String(n), n ? `${n} minutes before` : "No reminder"); d.setValue(String(p.settings.cal.remind ?? 0)).onChange((v) => void p.set({ cal: { ...p.settings.cal, remind: Number(v) } })); });
       new Setting(el).setName("This device").setHeading();
-      new Setting(el).setName("Send my tasks and meetings").setDesc("Turn this on for one device only. Open tasks with a day and meetings go out; done, deleted or undated ones leave the calendar again.").addDropdown((d) => { d.addOption("", "No"); if (ap) d.addOption("apple", "To Apple Calendar"); if (g.on) d.addOption("google", "To Google Calendar"); d.setValue(c.writes).onChange((v) => { c.writes = v; void c.pull(); }); });
-      new Setting(el).setName("Update now").setDesc("Otherwise every 15 minutes while Obsidian is open.").addButton((b) => b.setButtonText("Update").onClick(() => { b.setDisabled(true); void c.pull().then(again, fail); }));
+      new Setting(el).setName("Send my tasks and meetings").setDesc("Turn this on for one device only. Open tasks with a day and meetings go out; done, deleted or undated ones leave the calendar again.").addDropdown((d) => { d.addOption("", "No"); if (ap) d.addOption("apple", "To Apple Calendar"); if (g.on) d.addOption("google", "To Google Calendar"); const set = (v: string) => { c.writes = v; void c.pull(); }; d.setValue(c.writes).onChange((v) => { if (v && c.sender) { d.setValue(""); new Confirm(this.app, "Send from this device instead?", "Another device sends your tasks and meetings. It stops when it next sees this change; let your sync run first.", "Send from here", () => { set(v); again(); }).open(); } else set(v); }); });
+      new Setting(el).setName("Update now").setDesc("Otherwise Apple every minute while Obsidian is open, Google and links every 15 minutes.").addButton((b) => b.setButtonText("Update").onClick(() => { b.setDisabled(true); void c.pull().then(again, fail); }));
     }
     if (this.part === "Languages") {
     new Setting(el).setName("Without internet").setHeading().setDesc("Download once on each device. After that they work offline and nothing you look up, say or translate leaves the device.");
@@ -837,8 +912,8 @@ class DeskSettings extends PluginSettingTab {
     new Setting(el).setName("Base Desk " + p.manifest.version).setDesc("Update from GitHub or from a file. Nothing is put among your notes.").addButton((b) => b.setButtonText("Update").onClick(() => new UpdateSheet(p).open()));
     new Setting(el).setName("Folder").setDesc("Where thoughts, projects, notes, meetings, recordings and history are kept. Changing this does not move what is already there.")
       .addText((t) => {
-        t.setValue(p.settings.root);
-        t.inputEl.onblur = () => { const v = normalizePath(t.getValue().trim()); if (v && v !== "/") void p.set({ root: v }); else t.setValue(p.settings.root); };
+        let shown = p.settings.root; t.setValue(shown); // only a name that was typed counts: another one may have come in meanwhile
+        t.inputEl.onblur = () => { const v = normalizePath(t.getValue().trim()); if (v === shown) return; if (v && v !== "/") void p.set({ root: (shown = v) }); else t.setValue(p.settings.root); };
       });
 
     new Setting(el).setName("Obsidian's own settings").setDesc("Hotkeys, files and links, other plugins.").addButton((b) => b.setButtonText("Open").onClick(() => p.openSettings("file")));

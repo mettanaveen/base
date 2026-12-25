@@ -10,7 +10,7 @@ export interface Layer { id: number; name: string; off?: 1 }
 export type Paper = "blank" | "lined" | "squared" | "dotted" | "cornell";
 export interface Doc { pages: Page[]; layers: Layer[]; paper: Paper; /** the PDF's path */ pdf?: string; set?: Settings }
 /** Of the whole notebook: a line at the top of each page, page numbers, no gap between pages, only for reading. */
-export interface Settings { head?: string; nums?: 1; tight?: 1; lock?: 1; /** one page at a time, turned sideways */ side?: 1; tags?: string[]; /** one page without an end */ board?: 1 }
+export interface Settings { head?: string; nums?: 1; tight?: 1; lock?: 1; /** one page at a time, turned sideways */ side?: 1; tags?: string[]; /** one page without an end */ board?: 1; /** how many pages the PDF had: a page deleted here stays gone, one the PDF got since comes */ leaves?: number }
 export const empty = (): Doc => ({ pages: [{ strokes: [] }], layers: [{ id: 0, name: "Layer 1" }], paper: "blank" });
 export const W = 1000, H = 1414, GAP = 24;
 
@@ -72,6 +72,7 @@ export function band(c: CanvasRenderingContext2D, s: Stroke) {
 }
 export function whole(c: CanvasRenderingContext2D, s: Stroke) {
   if (s.f) { const p = s.p; c.fillStyle = s.f; c.beginPath(); c.moveTo(p[0], p[1]); for (let i = 3; i < p.length; i += 3) c.lineTo(p[i], p[i + 1]); c.closePath(); c.fill(); }
+  if (!s.w) return; // only a fill: a canvas takes no width of nothing, and would draw with the one before
   if (!s.k) { c.strokeStyle = c.fillStyle = s.c ?? INK; pieces(c, s, 1, count(s)); tail(c, s); return; }
   c.save(); c.globalCompositeOperation = "multiply"; band(c, s); c.restore(); // ink under it stays black
 }
@@ -123,7 +124,8 @@ export function unpack(q: string): number[] {
   const t = atob(q), out: number[] = [], now = [0, 0, 0]; let k = 0, n = 0, m = 1; for (let i = 0; i < t.length; i++) { const v = t.charCodeAt(i); n += (v & 127) * m; if (v > 127) { m *= 128; continue; } now[k] += n % 2 ? -(n + 1) / 2 : n / 2; out.push(k < 2 ? now[k] / FINE : now[k] / 100); k = (k + 1) % 3; n = 0; m = 1; }
   return out;
 }
-export const write = (d: Doc) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},${d.set && Object.values(d.set).some(Boolean) ? `"set":${JSON.stringify(d.set)},` : ""}${d.pdf ? `"pdf":${JSON.stringify(d.pdf)},` : ""}"pages":[${d.pages.map((g) => `\n${big(g) ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},${more(g)}"s":` : ""}[${g.strokes.map((s) => (s.text ??= `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}${s.d ? `"d":${s.d},` : ""}${s.b ? `"b":${s.b},` : ""}${s.t ? `"t":${s.t},` : ""}${s.f ? `"f":"${s.f}",` : ""}"w":${s.w},"q":"${pack(s.p)}"}`)).join(",\n")}]${big(g) ? "}" : ""}`).join(",")}\n]}\n`;
+const line = (s: Stroke, q: string) => `{${s.k ? '"k":1,' : ""}${s.c ? `"c":"${s.c}",` : ""}${s.l ? `"l":${s.l},` : ""}${s.d ? `"d":${s.d},` : ""}${s.b ? `"b":${s.b},` : ""}${s.t ? `"t":${s.t},` : ""}${s.f ? `"f":"${s.f}",` : ""}"w":${s.w},"q":"${q}"}`;
+export const write = (d: Doc) => `{"base-pen":1,"paper":"${d.paper}","layers":${JSON.stringify(d.layers)},${d.set && Object.values(d.set).some(Boolean) ? `"set":${JSON.stringify(d.set)},` : ""}${d.pdf ? `"pdf":${JSON.stringify(d.pdf)},` : ""}"pages":[${d.pages.map((g) => `\n${big(g) ? `{"h":${g.h ?? H},"pdf":${g.pdf ?? 0},${more(g)}"s":` : ""}[${g.strokes.map((s) => (s.text ??= line(s, pack(s.p)))).join(",\n")}]${big(g) ? "}" : ""}`).join(",")}\n]}\n`;
 export function read(text: string): Doc {
   if (!text.trim()) return empty();
   const d = JSON.parse(text); if (d?.["base-pen"] !== 1 || !Array.isArray(d.pages)) throw new Error("not a pen page");
@@ -131,13 +133,37 @@ export function read(text: string): Doc {
   const pages: Page[] = d.pages.map((g: any) => ({ ...(g.h > 0 ? { h: g.h } : {}), ...(g.pdf > 0 ? { pdf: g.pdf } : {}), ...(Array.isArray(g) ? {} : Object.fromEntries(KEYS.filter((k) => g[k] !== undefined && g[k] !== null).map((k) => [k, g[k]]))), strokes: (Array.isArray(g) ? g : g.s).map((x: any) => {
     if (typeof x.w !== "number" || !Array.isArray(x.p) || !x.p.length || x.p.length % 3 || x.p.some((n: unknown) => typeof n !== "number")) throw new Error("a stroke is damaged");
     const s = fresh(x.w, { k: x.k === 1 ? 1 : undefined, c: /^#[0-9a-f]{3,8}$/i.test(x.c) ? x.c : undefined, l: Number.isInteger(x.l) ? x.l : undefined, d: x.d === 1 || x.d === 2 ? x.d : undefined, b: [1, 2, 3, 4, 5].includes(x.b) ? x.b : undefined, t: x.t > 0 ? x.t : undefined }); if (/^#[0-9a-f]{3,8}$/i.test(x.f)) s.f = x.f; s.p = x.p; const b = s.box;
+    if (typeof x.q === "string" && !/[^\w+/=]/.test(x.q)) s.text = line(s, x.q); // as it is in the file already: the first save after opening need not make it all again
     for (let i = 0; i < s.p.length; i += 3) { b[0] = Math.min(b[0], s.p[i] - s.w); b[1] = Math.min(b[1], s.p[i + 1] - s.w); b[2] = Math.max(b[2], s.p[i] + s.w); b[3] = Math.max(b[3], s.p[i + 1] + s.w); }
     return s;
   }) }));
   const layers: Layer[] = (Array.isArray(d.layers) ? d.layers : []).filter((l: any) => Number.isInteger(l?.id)).map((l: any) => ({ id: l.id, name: String(l.name ?? "Layer"), ...(l.off ? { off: 1 as const } : {}) }));
   if (!layers.length) layers.push({ id: 0, name: "Layer 1" });
   for (const g of pages) for (const s of g.strokes as Stroke[]) if (!layers.some((l) => l.id === (s.l ?? 0))) layers.push({ id: s.l ?? 0, name: "Layer " + (layers.length + 1) }); // never ink that nobody can see
-  return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted", "cornell"].includes(d.paper) ? d.paper : "blank", ...(typeof d.pdf === "string" && d.pdf ? { pdf: d.pdf } : {}), ...(d.set && typeof d.set === "object" ? { set: { ...(typeof d.set.head === "string" && d.set.head ? { head: d.set.head } : {}), ...(d.set.nums ? { nums: 1 as const } : {}), ...(d.set.tight ? { tight: 1 as const } : {}), ...(d.set.lock ? { lock: 1 as const } : {}), ...(d.set.side ? { side: 1 as const } : {}), ...(d.set.board ? { board: 1 as const } : {}), ...(Array.isArray(d.set.tags) && d.set.tags.length ? { tags: d.set.tags.map(String) } : {}) } } : {}) };
+  return { pages: pages.length ? pages : [{ strokes: [] }], layers, paper: ["lined", "squared", "dotted", "cornell"].includes(d.paper) ? d.paper : "blank", ...(typeof d.pdf === "string" && d.pdf ? { pdf: d.pdf } : {}), ...(d.set && typeof d.set === "object" ? { set: { ...(typeof d.set.head === "string" && d.set.head ? { head: d.set.head } : {}), ...(d.set.nums ? { nums: 1 as const } : {}), ...(d.set.tight ? { tight: 1 as const } : {}), ...(d.set.lock ? { lock: 1 as const } : {}), ...(d.set.side ? { side: 1 as const } : {}), ...(d.set.board ? { board: 1 as const } : {}), ...(d.set.leaves > 0 ? { leaves: Math.floor(d.set.leaves) } : {}), ...(Array.isArray(d.set.tags) && d.set.tags.length ? { tags: d.set.tags.map(String) } : {}) } } : {}) };
+}
+
+const HEAD_OF = /\{(?:"k":1,)?(?:"c":"#[0-9a-fA-F]{3,8}",)?(?:"l":-?(?:0|[1-9]\d*),)?(?:"d":[12],)?(?:"b":[1-5],)?(?:"t":(?:0|[1-9]\d*)(?:\.\d+)?,)?(?:"f":"#[0-9a-fA-F]{3,8}",)?"w":(?:0|[1-9]\d*)(?:\.\d+)?,"q":"/y, NEXT = /,\r?\n/y, LAST = /\r?\n\]\}[ \t\r\n]*$/y;
+const B64 = new Uint8Array(128).fill(255); [..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"].forEach((c, i) => { B64[c.charCodeAt(0)] = i; });
+/** The end of packed points that begin at `at`, or -1 when `unpack` would not give whole points. Only counts, so it needs no memory. */
+function packed(text: string, at: number): number {
+  let i = at, was = 0, n = 0; for (; ; i++) { const c = text.charCodeAt(i), v = c < 128 ? B64[c] : 255; if (v === 255) break; const k = (i - at) & 3; if (k && !(was & (k === 1 ? 32 : k === 2 ? 8 : 2))) n++; was = v; } // a number ends at each byte below 128
+  while (text[i] === "=") i++; const len = i - at; return n && n % 3 === 0 && len % 4 === 0 && text[i] === '"' && !(text[i - 3] === "=") ? i : -1;
+}
+/** The notebook as text with only page n in it. Null when it is not in every place as `write` makes it: then something may be damaged, and only `read` can tell. */
+function single(text: string, n: number): { top: string; page: string } | null {
+  const m = /"pages":\[(?=\r?\n)/.exec(text); if (!m) return null; const top = text.slice(0, m.index + m[0].length); let at = top.length, page: string | null = null; const eat = (r: RegExp) => { r.lastIndex = at; if (!r.test(text)) return false; at = r.lastIndex; return true; };
+  if (text[at] === "\r") at++; at++;
+  for (let i = 1; ; i++) {
+    const from = at, wide = text[at] === "{"; if (wide) { const s = text.indexOf('"s":[', at); if (s < 0) return null; try { JSON.parse(text.slice(at, s) + '"s":[]}'); } catch { return null; } at = s + 4; }
+    if (text[at++] !== "[") return null; if (text[at] !== "]") do { if (!eat(HEAD_OF)) return null; at = packed(text, at); if (at < 0 || text[at + 1] !== "}") return null; at += 2; } while (eat(NEXT));
+    if (text[at++] !== "]" || (wide && text[at++] !== "}")) return null; if (i === n) page = text.slice(from, at); if (eat(NEXT)) continue; return eat(LAST) && page !== null ? { top, page } : null;
+  }
+}
+/** Only page n of a notebook, from 1, as the one page of what comes back; none when there is no such page. The same as `read` gives for it, and it fails where `read` fails, but the lines of the other pages are not unpacked. */
+export function readPage(text: string, n: number): Doc {
+  const s = single(text, n); if (s) { const d = read(s.top + s.page + "]}"); if (n === 1 || d.layers.length === read(s.top + "]}").layers.length) return d; } // a layer that is missing in the list gets its place from the pages before
+  const d = read(text); return { ...d, pages: d.pages.slice(n - 1, n) };
 }
 
 /**
@@ -157,7 +183,7 @@ export function expect(l: [number, number, number][], ms: number): number[] {
 
 /** Rubs a part out of a stroke. Null: not touched. Otherwise what is left of it, in none, one or more strokes. */
 export function cut(s: Stroke, ax: number, ay: number, bx: number, by: number, r: number): Stroke[] | null {
-  if (!touches(s, ax, ay, bx, by, r)) return null;
+  if ((s.f && !s.w) || !touches(s, ax, ay, bx, by, r)) return null; // a fill kept by itself: the rubber leaves it
   r += s.w / 2; // the ends are round: without this a wide line would close the gap again
   const p = s.p, out: Stroke[] = []; let now = fresh(s.w, s), gone = false;
   const add = (x: number, y: number, f: number) => { if (far(x, y, ax, ay, bx, by) <= r) { gone = true; if (now.p.length > 3) out.push(now); if (now.p.length) now = fresh(s.w, s); } else keep(now, x, y, f); };
@@ -167,7 +193,9 @@ export function cut(s: Stroke, ax: number, ay: number, bx: number, by: number, r
     const n = near ? Math.ceil(l / 1.5) : 1; // a fast line has few points: between them the rubber must find something too
     for (let k = 1; k <= n; k++) { const t = k / n; add(x + (p[i] - x) * t, y + (p[i + 1] - y) * t, p[i - 1] + (p[i + 2] - p[i - 1]) * t); }
   }
-  if (now.p.length > 3) out.push(now); return gone ? out : null;
+  if (now.p.length > 3) out.push(now); if (!gone) return null;
+  // The fill of a shape stays when its line is rubbed: by itself, under the pieces, as a line of no width.
+  if (s.f) { const q = fresh(0, { ...s, b: 1, c: s.f, d: undefined }); q.f = s.f; for (let i = 0; i < p.length; i += 3) keep(q, p[i], p[i + 1], p[i + 2]); out.unshift(q); } return out;
 }
 function keep(s: Stroke, x: number, y: number, f: number) {
   s.p.push(Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(f * 1000) / 1000); const r = s.w, b = s.box;

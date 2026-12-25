@@ -6,7 +6,7 @@ import { Win } from "./window";
 /** Small helpers under More, the same for every kind of page. */
 export const canRead = () => typeof window.speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
 /** Marks of a typed note are not spoken or counted. */
-export const plain = (t: string) => t.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/```[\s\S]*?```/g, " ").replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, " ").replace(/^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+(?:\[.\]\s+)?/gm, "").replace(/[*_~=`]{1,3}/g, "").replace(/[ \t]+/g, " ").trim();
+export const plain = (t: string) => t.replace(/\r\n?/g, "\n").replace(/^---\n[\s\S]*?\n---\n/, "").replace(/```[\s\S]*?```/g, " ").replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, " ").replace(/^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+(?:\[.\]\s+)?/gm, "").replace(/(?<![\p{L}\p{N}])[*_~=`]{1,3}(?=\S)|(?<=\S)[*_~=`]{1,3}(?![\p{L}\p{N}])/gu, "").replace(/[ \t]+/g, " ").trim();
 /** German or English, by its commonest words. */
 const tongue = (t: string) => { const w = t.toLowerCase().match(/[a-zäöüß]+/g) ?? [], n = (l: string[]) => w.filter((x) => l.includes(x)).length, de = n(["der", "die", "das", "und", "ist", "nicht", "ein", "eine", "mit", "von", "zu", "den", "für", "auf", "wird"]), en = n(["the", "and", "is", "of", "to", "a", "in", "that", "it", "for", "with", "on", "are"]); return de > en ? "de-DE" : en ? "en-US" : navigator.language; };
 

@@ -20,13 +20,19 @@ const QUIET = 3 * 60 * 1000;
  * A log of changes, kept like git keeps commits: every version of a text is stored once
  * under its fingerprint, and each device appends to its own file, so sync never clashes.
  */
+/** The text of an earlier version, with the calendar entry that the file has now. */
+function keepCalendar(now: string, old: string) {
+  const top = /^---\r?\n(?:[\s\S]*?\r?\n)?---/, line = /^calendar:.*(\r?\n)/m, has = line.exec(top.exec(now)?.[0] ?? "")?.[0], head = top.exec(old)?.[0];
+  if (head === undefined) return old;
+  const kept = line.test(head) ? head.replace(line, () => has ?? "") : has ? head.replace(/---$/, () => has + "---") : head; return kept + old.slice(head.length);
+}
 export class History {
   entries: Entry[] = [];
   private last = new Map<string, string>(); // path -> fingerprint
   private open = new Map<string, Open>();
   private pens = new Map<string, { pages: Set<number>; timer: number; since: number }>();
   private queue: Promise<unknown> = Promise.resolve();
-  private seen = new Map<string, { size: number; rows: Entry[] }>();
+  private seen = new Map<string, { size: number; rows: Entry[]; torn?: boolean }>();
   ready = false;
   onChange: () => void = () => {};
   /** Your name on this device, once more than one person works here. */
@@ -60,8 +66,8 @@ export class History {
         const size = (await this.fs.stat(f))?.size ?? 0;
         if (this.seen.get(f)?.size === size) continue;
         const rows: Entry[] = [];
-        for (const line of (await this.fs.read(f)).split("\n")) if (line) { try { rows.push(JSON.parse(line)); } catch { /* half-synced line */ } }
-        this.seen.set(f, { size, rows });
+        const text = await this.fs.read(f); for (const line of text.split("\n")) if (line) { try { rows.push(JSON.parse(line)); } catch { /* half-synced line */ } }
+        this.seen.set(f, { size, rows, torn: !!text && !text.endsWith("\n") });
       } catch (e) { console.warn("Base Desk: history file not read", f, e); }
     }
     this.merge();
@@ -105,7 +111,8 @@ export class History {
     return m.isValid() ? m.valueOf() : Math.min(f.stat.ctime, f.stat.mtime);
   }
 
-  version(h: string): Promise<string | null> { return this.fs.read(`${this.dir}/versions/${h}.txt`).catch(() => null); }
+  /** Null when it is not here, or not whole: a file that is still arriving or was cut off. */
+  version(h: string): Promise<string | null> { return this.fs.read(`${this.dir}/versions/${h}.txt`).then((t) => (hash(t) === h ? t : null), () => null); }
 
   private async note(part: Partial<Entry> & { act: Act }, f: TFile, text?: string) {
     // Just after a write Obsidian has not read the file again yet; what it was before still holds.
@@ -118,7 +125,7 @@ export class History {
     if (text !== undefined) {
       e.h = hash(text);
       const v = `${this.dir}/versions/${e.h}.txt`;
-      if (!(await this.fs.exists(v))) await this.fs.write(v, text);
+      if ((await this.version(e.h)) === null) await this.fs.write(v, text);
       this.last.set(f.path, e.h);
     }
     if (e.d) e.d = e.d.slice(0, 20).map((x) => ({ w: x.w, add: x.add.slice(0, 40), del: x.del.slice(0, 40) }));
@@ -129,10 +136,10 @@ export class History {
     const path = `${this.dir}/${moment().format("YYYY-MM")} ${this.device}.jsonl`;
     const work = this.queue.then(async () => {
       await this.store.folder(this.dir);
-      const line = JSON.stringify(e) + "\n";
-      if (await this.fs.exists(path)) await this.fs.append(path, line); else await this.fs.write(path, line);
+      const line = JSON.stringify(e) + "\n", now = (await this.fs.stat(path))?.size ?? 0, had = this.seen.get(path), torn = now > 0 && (had?.size === now ? had.torn : !(await this.fs.read(path)).endsWith("\n")); // half a line at the end would swallow this one
+      if (await this.fs.exists(path)) await this.fs.append(path, (torn ? "\n" : "") + line); else await this.fs.write(path, line);
       const s = this.seen.get(path) ?? { size: 0, rows: [] };
-      s.rows.push(e); s.size = (await this.fs.stat(path))?.size ?? 0;
+      s.rows.push(e); s.torn = false; s.size = (await this.fs.stat(path))?.size ?? 0;
       this.seen.set(path, s);
       this.entries.push(e); this.entries.sort((a, b) => b.t - a.t);
       this.onChange();
@@ -240,21 +247,33 @@ export class History {
 
   forDay(day: string) { return this.entries.filter((e) => moment(e.t).format("YYYY-MM-DD") === day); }
 
+  /** The path that the file of this entry has after the renames since. The log of one device is in order; the times are not, as "added" has the time a note was made. A rename in the log of another device counts only when that device had this version, or only one note was ever made with this name: else it may have been another one. */
+  private whereNow(e: Entry): { path: string; gone: boolean } {
+    const own = new Map([...this.seen.values()].find((s) => s.rows.includes(e))?.rows.map((x, i) => [x, i])), from = own.get(e) ?? 0; let path = e.p, gone = false, same = false;
+    const had = (x: Entry) => { if (x.h === e.h || (e.act === "added" && new Set(this.entries.filter((r) => r.act === "added" && r.p === path).map((r) => r.h)).size < 2)) return true; const l = [...this.seen.values()].find((s) => s.rows.includes(x))?.rows ?? []; return l.slice(0, l.indexOf(x)).some((r) => r.p === path && r.h === e.h); };
+    for (const x of [...this.entries].sort((a, b) => a.t - b.t)) {
+      if (x === e || (own.has(x) ? own.get(x)! < from : x.t < e.t)) continue;
+      if (x.act === "moved" && x.from === path && !gone) { if (!same && !own.has(x) && !had(x)) continue; same = true; path = x.p; } else if (x.p === path && x.act === "removed") gone = true; else if (x.p === path && x.act === "restored") gone = false;
+    }
+    return { path, gone };
+  }
+
   async bringBack(e: Entry) {
     const text = e.h ? await this.version(e.h) : null;
     if (text === null) throw new Error("That version isn't on this device yet.");
-    let f = this.app.vault.getFileByPath(e.p);
+    const v = this.app.vault, now = this.whereNow(e), at = !now.gone && !v.getFileByPath(now.path) && v.getFileByPath(e.p) ? e.p : now.path; let f = v.getFileByPath(at);
     if (f) {
       this.open.has(f.path) ? await this.close(f.path) : 0;
-      await this.app.vault.process(f, () => text);
+      // The calendar entry it has now stays with it, so that going back never makes a second event.
+      await this.store.change(f, (now) => keepCalendar(now, text));
       const o = this.open.get(f.path);
       if (o) { window.clearTimeout(o.timer); this.open.delete(f.path); }
     } else {
-      await this.store.folder(e.p.split("/").slice(0, -1).join("/") || "/");
-      f = await this.app.vault.create(e.p, text);
+      await this.store.folder(at.split("/").slice(0, -1).join("/") || "/");
+      f = await this.app.vault.create(at, text);
       this.last.set(f.path, e.h!);
     }
-    await this.note({ act: "restored" }, f, text);
+    await this.note({ act: "restored" }, f, await this.store.text(f));
     window.setTimeout(() => { const o = this.open.get(f!.path); if (o) { window.clearTimeout(o.timer); this.open.delete(f!.path); } }, 300);
     return f;
   }

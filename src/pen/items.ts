@@ -1,7 +1,7 @@
 import type { App, TFile } from "obsidian";
 import { graph, math, table } from "./parts";
 /** Things on a page that are not ink: typed text, pictures and sticky notes. */
-interface Place { x: number; y: number; w: number; h: number; /** turned, radians */ r?: number; /** lies above the ink of the first layer */ up?: 1 }
+interface Place { x: number; y: number; w: number; h: number; /** turned, radians */ r?: number; /** lies above the ink of the first layer */ up?: 1; /** marks of what it was before: joining two versions, those go */ was?: string[] }
 export interface Words extends Place { t: "text"; text: string; size: number; c?: string; font?: string; bold?: 1; italic?: 1; under?: 1; strike?: 1; align?: "center" | "right" | "justify"; line?: number; fill?: string; edge?: string }
 export interface Photo extends Place { t: "pic"; path: string; fx?: 1; fy?: 1; crop?: [number, number, number, number] }
 export interface Sticky extends Place { t: "note"; c: string; text?: string; size?: number }

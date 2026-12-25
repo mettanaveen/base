@@ -191,6 +191,7 @@ body.bd-active.is-phone .bd-rec { bottom: calc(68px + env(safe-area-inset-bottom
 .bd .bd-month.is-big button.bd-day { width: auto; margin: 0; height: clamp(44px, (100cqw - 110px - clamp(187px, 23.5cqw - 25px, 282px)) / 7, 94px); align-items: stretch; justify-content: flex-start; padding: 6px; gap: 4px; font-size: 12px; box-shadow: none; }
 .bd .bd-month.is-big button.bd-day.is-out { color: var(--bd-soft); }
 .bd .bd-month.is-big button.bd-day.is-on, .bd .bd-month.is-big button.bd-day.is-on:hover { color: var(--bd-ink); background: color-mix(in srgb, var(--bd-ink) 10%, transparent); box-shadow: inset 0 0 0 1.4px var(--bd-ink); font-weight: 500; }
+.bd .bd-month button.bd-day.is-drop { outline: 2px solid var(--bd-ink); outline-offset: -2px; }
 .bd-day-top { display: flex; justify-content: space-between; align-items: center; } .bd-day-of { font: 500 9px ui-monospace, "SF Mono", monospace; color: var(--bd-soft); }
 .bd-events { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--thin); }
 .bd-events-head { display: flex; align-items: center; min-height: 44px; padding-left: 7px; border-bottom: 1px solid var(--thin); }
@@ -436,7 +437,7 @@ body .goodobsidian-margin .goodobsidian-segmented button[aria-checked="true"] { 
 .bd-by-tools { display: flex; } .bd-by .bd-by-tools button.bd-by-i { border: 1px solid var(--bd-line); margin-left: -1px; border-bottom: 0; } .bd-by .bd-by-tools button.bd-by-i:first-child { margin-left: 0; }
 .bd-by-hint { padding: 6px 0; font-size: 13px; color: var(--bd-soft); }
 .bd-by textarea { width: 100%; height: 148px; resize: none; border: 1px solid var(--bd-ink); border-radius: 0; background: none; box-shadow: none; padding: 8px; font: 15px/1.5 var(--bd-font); color: inherit; } .is-wide textarea { height: 126px; } .bd-by-img { max-height: 90px; margin-top: 6px; background: #fff; }
-.bd-by-ink .bd-ink-tools { display: none; } .bd-by-ink canvas.bd-ink-pad { display: block; width: 100%; height: auto; aspect-ratio: 720 / 520; margin: 0; border: 1px solid var(--bd-ink); border-radius: 0; background: #fff; color: #111; touch-action: none; } .is-wide .bd-by-ink canvas.bd-ink-pad { aspect-ratio: 720 / 180; min-height: 130px; } .theme-dark .bd-by-ink canvas.bd-ink-pad { background: var(--bd-paper); color: var(--bd-ink); }
+.bd-by-ink .bd-ink-tools { display: none; } .bd-by-ink canvas.bd-ink-pad { display: block; width: 100%; height: auto; aspect-ratio: 720 / max(520, var(--low, 0)); margin: 0; border: 1px solid var(--bd-ink); border-radius: 0; background: #fff; color: #111; touch-action: none; } .is-wide .bd-by-ink canvas.bd-ink-pad { aspect-ratio: 720 / max(180, var(--low, 0)); min-height: 130px; } .theme-dark .bd-by-ink canvas.bd-ink-pad { background: var(--bd-paper); color: var(--bd-ink); }
 .bd-by-paper { display: flex; flex-direction: column; padding-left: 10px; border-left: 1px solid var(--bd-ink); } .bd-by-paper.is-left { padding: 0 10px 0 0; border-left: 0; border-right: 1px solid var(--bd-ink); } .bd-by-paper.is-below { padding: 8px 0 0; border-left: 0; border-top: 1px solid var(--bd-ink); }
 .bd-by-grip { position: absolute; z-index: 2; left: 0; top: 0; bottom: 0; width: 12px; cursor: col-resize; touch-action: none; } .is-left .bd-by-grip { left: auto; right: 0; } .is-below .bd-by-grip { right: 0; bottom: auto; width: auto; height: 12px; cursor: row-resize; }
 .bd-by-bar { display: flex; align-items: center; flex: none; min-height: 46px; border-bottom: 1px solid var(--bd-line); } .bd-by-space { flex: 1; display: flex; justify-content: center; }
@@ -715,7 +716,7 @@ body.bd-paper .excalidraw :is(.Island, .main-menu-trigger, .help-icon, .zoom-act
 /* FineNotes' bar for held words and lassoed ink goes along with light and dark, like ours. */
 body.theme-light :is(.goodobsidian-selection-bar, .goodobsidian-selection-menu, .goodobsidian-table-bar) { --color-base-00: #fff; --color-base-10: #fff; --color-base-25: #ececec; --color-base-30: #cfcfcf; --color-base-35: #e2e2e2; --color-base-40: #cfcfcf; --color-base-50: #cfcfcf; --color-base-70: #111; --color-base-100: #111; --gob-sel-line: #111; color-scheme: light; }
 body :is(.goodobsidian-selection-bar, .goodobsidian-selection-menu, .goodobsidian-table-bar) { border-width: 1px !important; border-radius: 0; box-shadow: none; } body .goodobsidian-selection-bar { max-width: calc(100% - 16px); overflow-x: auto; } body .goodobsidian-selection-bar .goodobsidian-selection-button { flex: 0 0 auto; }
-.bd-tools .bd-off, .bd-rail .bd-off { display: none !important; }
+.bd-tools .bd-off, .bd-tools .bd-over, .bd-rail .bd-off { display: none !important; }
 .goodobsidian-selection-bar { scrollbar-width: none; } .goodobsidian-selection-bar::-webkit-scrollbar { display: none; }
 .bd-page-warm .bd-has-tools .pdfViewer .page { filter: sepia(.38) brightness(.97); } .bd-page-night .bd-has-tools .pdfViewer .page canvas { filter: invert(.9) hue-rotate(180deg); } .bd-page-night .bd-has-tools :is(.pdfViewer .page, .pdf-container, .pdf-viewer-container) { background-color: #1a1a1a !important; }
 .bd-read { padding: 12px; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; } .bd-read-now { flex: 1; min-height: 0; overflow-y: auto; font: 18px/1.45 var(--bd-font); } .bd-read-foot { display: flex; gap: 6px; } .bd-read-foot button { flex: 1; }
@@ -759,3 +760,28 @@ body:not(.is-tablet) .bd-line:not(.is-pen):not(.is-two) > .bd-line-top > :is([ar
 body:not(.is-tablet) .bd-line:not(.is-open):not(.is-pen):not(.is-two) > .bd-line-top { display: none; }
 @media (max-width: 600px) { .bd-add.has-where > .bd-line { flex: 1 0 100%; } }
 .bd-meet-tasks .bd-line.is-open { border: 0; border-bottom: 1px solid var(--bd-line); }
+.bd-modal .bd-allday { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
+.bd-hid { display: none !important; }
+.bd-shown { flex: 1; min-width: 0; min-height: 44px; padding: 8px 0; text-align: left; overflow-x: auto; cursor: text; user-select: text; }
+.bd-shown p, .bd-shown ul, .bd-shown ol, .bd-shown table { margin: 4px 0; }
+.bd-shown :is(th, td) { border: 1px solid var(--bd-line, var(--background-modifier-border)); padding: 3px 8px; }
+
+/* Week: days side by side with their hours, one scroll, the head stays */
+.bd-week { --hour: 44px; max-height: clamp(360px, 66cqh, 900px); overflow-y: auto; overscroll-behavior: contain; font-variant-numeric: tabular-nums; }
+.bd-week-row { display: grid; grid-template-columns: 44px repeat(var(--days), minmax(0, 1fr)); }
+.bd-week-top { position: sticky; top: 0; z-index: 2; background: var(--bd-paper); border-bottom: 1px solid var(--thin); }
+.bd .bd-week button.bd-week-day { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 44px; font-size: 12px; background: var(--bd-desk); border-left: 0.7px solid var(--rule); }
+.bd .bd-week button.bd-week-day .bd-week-date { font-size: 16px; }
+.bd .bd-week button.bd-week-day.is-today .bd-week-date { min-width: 24px; line-height: 24px; border-radius: 12px; background: var(--bd-ink); color: var(--bd-paper); }
+.bd .bd-week button.bd-week-day.is-on { box-shadow: inset 0 -2px 0 var(--bd-ink); font-weight: 500; }
+.bd-week-hour { height: var(--hour); padding: 2px 4px 0 0; text-align: right; font-size: 11px; color: var(--bd-soft); }
+.bd-week-all { border-top: 0.7px solid var(--rule); } .bd-week-all .bd-week-hour { height: auto; min-height: 28px; padding-top: 6px; }
+.bd-week-col { position: relative; min-width: 0; border-left: 0.7px solid var(--rule); }
+.bd-week-col.is-today { background: color-mix(in srgb, var(--bd-ink) 4%, transparent); }
+.bd .bd-week button.bd-week-free { display: block; width: 100%; height: var(--hour); border-bottom: 0.7px solid var(--rule); }
+.bd .bd-week button.bd-week-block { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; overflow: hidden; padding: 2px 4px; text-align: left; font-size: 12px; line-height: 1.25; background: var(--bd-paper); border: 1px solid var(--bd-ink); border-left-width: 3px; }
+.bd .bd-week button.bd-week-chip { display: block; width: calc(100% - 4px); margin: 2px; padding: 2px 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; font-size: 12px; border: 1px solid var(--bd-ink); }
+.bd-week-name { overflow: hidden; overflow-wrap: anywhere; } .bd-week-when { font-size: 11px; color: var(--bd-soft); overflow: hidden; overflow-wrap: anywhere; }
+/* In the dark theme the accent is white, and a page is mostly white: picked words and their handles are grey. */
+body.theme-dark .goodobsidian-text-pick-handle { --interactive-accent: #6e6e6e; }
+body.theme-dark .goodobsidian-text-pick-line { background: rgba(128, 128, 128, .45); }
